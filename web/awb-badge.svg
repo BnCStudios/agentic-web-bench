@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="24" viewBox="0 0 172 24" role="img" aria-labelledby="t">
+  <title id="t">AWB Stage 2: verified</title>
+  <rect width="172" height="24" rx="4" fill="#0c0e0f"/>
+  <path d="M5 1h95v22H5a4 4 0 0 1-4-4V5a4 4 0 0 1 4-4z" fill="#121516"/>
+  <path d="M100 1h67a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4h-67z" fill="#3ecf8e"/>
+  <path d="M8.5 12.5l3 3 5.5-7" fill="none" stroke="#3ecf8e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace" font-size="11" font-weight="600">
+    <text x="23" y="16" fill="#e8ecee" textLength="70" lengthAdjust="spacingAndGlyphs">AWB Stage 2</text>
+    <text x="109" y="16" fill="#0c0e0f" textLength="53" lengthAdjust="spacingAndGlyphs">verified</text>
+  </g>
+</svg>

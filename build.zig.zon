@@ -1,0 +1,21 @@
+.{
+    .name = .agentic_web_bench,
+    .version = "0.1.1",
+    .fingerprint = 0xccb6a7a162ff668b,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .burin = .{
+            .url = "git+https://github.com/William-BnCRocks/burin#761c2d3daae4bd6b41a4d99c5184b69f5c0c0ac9",
+            .hash = "burin-0.3.0-SQgOl2m_ggDO3KNG89A_I2cQeHQxN0lx1JYIEC8tJf7t",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "web",
+        "action.yml",
+        "README.md",
+        "LICENSE",
+    },
+}

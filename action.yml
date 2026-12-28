@@ -1,0 +1,369 @@
+name: Agentic Web Bench (AWB)
+description: Audit an agentic website for the Open Agentic Web Stage 1 file rules and the documented Stage 1 blind spots.
+author: BnC Studios
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  url:
+    description: Live site folder to audit, the one that serves agent-manifest.json. Set this or directory.
+    required: false
+    default: ""
+  directory:
+    description: Local static site folder to audit, such as dist or public. Set this or url.
+    required: false
+    default: ""
+  fail_on_warn:
+    description: Set to "true" to fail the step on a WARN too.
+    required: false
+    default: "false"
+  zig_version:
+    description: Zig release that builds the auditor.
+    required: false
+    default: "0.17.1"
+
+outputs:
+  result:
+    description: PASS, WARN or FAIL. FAIL also covers an audit that could not run.
+    value: ${{ steps.audit.outputs.result || 'FAIL' }}
+  summary:
+    description: One-line summary.
+    value: ${{ steps.audit.outputs.summary || 'AWB FAIL - the audit could not run' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Zig
+      id: zig
+      shell: python3 {0}
+      env:
+        AWB_ZIG_VERSION: ${{ inputs.zig_version }}
+      run: |
+        import hashlib, json, os, platform, shutil, subprocess, sys, urllib.request
+
+        want = os.environ["AWB_ZIG_VERSION"].strip()
+
+        def done(zig):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"zig={zig}\n")
+            print(f"Zig {want}: {zig}")
+            sys.exit(0)
+
+        found = shutil.which("zig")
+        if found and subprocess.run([found, "version"], capture_output=True, text=True).stdout.strip() == want:
+            done(found)
+
+        cpu = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}.get(platform.machine().lower())
+        system = {"Linux": "linux", "Darwin": "macos"}.get(platform.system())
+        if not cpu or not system:
+            sys.exit("::error title=AWB::AWB runs on Linux and macOS runners, x86_64 or arm64.")
+        with urllib.request.urlopen("https://ziglang.org/download/index.json", timeout=60) as r:
+            build = json.load(r).get(want, {}).get(f"{cpu}-{system}")
+        if not build:
+            sys.exit(f"::error title=AWB::ziglang.org lists no Zig release {want!r} for {cpu}-{system}.")
+        with urllib.request.urlopen(build["tarball"], timeout=300) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != build["shasum"]:
+            sys.exit("::error title=AWB::The Zig download does not match its published SHA-256.")
+        root = os.path.join(os.environ["RUNNER_TEMP"], "awb", "zig")
+        shutil.rmtree(root, ignore_errors=True)
+        os.makedirs(root)
+        subprocess.run(["tar", "-xJf", "-", "-C", root, "--strip-components=1"], input=data, check=True)
+        done(os.path.join(root, "zig"))
+
+    - name: Build AWB
+      id: build
+      shell: bash
+      env:
+        ZIG: ${{ steps.zig.outputs.zig }}
+        AWB_SOURCE: ${{ github.action_path }}
+      run: |
+        out="$RUNNER_TEMP/awb"
+        mkdir -p "$out"
+        cd "$AWB_SOURCE"
+        "$ZIG" build audit-live --cache-dir "$out/cache" --prefix "$out"
+        # The browser verifier is optional: without it, only the file audit runs.
+        "$ZIG" build cdp --cache-dir "$out/cache" --prefix "$out" ||
+          echo "::warning title=AWB::awb-cdp did not build, so the browser checks are skipped."
+
+        # awb-audit replays a fixed fault suite. Use it to test the engine on this runner.
+        "$out/bin/awb-audit" "$out/no-fixtures" > "$out/selftest.log"
+        grep -q 'all_guarded=true' "$out/selftest.log" || {
+          echo "::error title=AWB::The engine self-test failed."
+          exit 1
+        }
+
+        # awb-audit has a fixed site list, so this runner gives the same auditor any site.
+        cat > "$out/site.zig" <<'ZIG'
+        const std = @import("std");
+        const awb = @import("awb");
+
+        pub fn main(init: std.process.Init) !void {
+            const a = init.arena.allocator();
+            const args = try init.minimal.args.toSlice(a);
+            const text = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], a, .limited(256 * 1024 * 1024));
+            const bundle = try std.json.parseFromSliceLeaky(awb.model.SiteBundle, a, text, .{});
+            const report = try awb.auditor.auditSite(a, bundle);
+            var buf: [4096]u8 = undefined;
+            var out = std.Io.File.stdout().writer(init.io, &buf);
+            try out.interface.writeAll(try awb.auditor.auditReportToJson(a, &report));
+            try out.interface.flush();
+        }
+        ZIG
+        "$ZIG" build-exe --dep awb "-Mroot=$out/site.zig" "-Mawb=$AWB_SOURCE/src/root.zig" \
+          --cache-dir "$out/cache" "-femit-bin=$out/bin/awb-site"
+
+    - name: Audit
+      id: audit
+      shell: python3 {0}
+      env:
+        AWB_URL: ${{ inputs.url }}
+        AWB_DIRECTORY: ${{ inputs.directory }}
+        AWB_FAIL_ON_WARN: ${{ inputs.fail_on_warn }}
+      run: |
+        import functools, html, http.server, json, os, re, subprocess, sys, threading, time
+        import urllib.error, urllib.request
+        from urllib.parse import urljoin, urlsplit, urlunsplit
+
+        OUT = os.path.join(os.environ["RUNNER_TEMP"], "awb")
+        LIMIT = 8 * 1024 * 1024
+        RANK = {"PASS": 0, "INFO": 1, "WARN": 2, "FAIL": 3}
+        AREAS = [
+            ("stage1", "Stage 1 file rules"),
+            ("blindspot_s3_1", "§3.1 Runtime behavior"),
+            ("blindspot_s3_2", "§3.2 Partner loading"),
+            ("blindspot_s4", "§4 Router and key"),
+            ("blindspot_s5", "§5 Untrusted input"),
+            ("blindspot_s6", "§6 Interoperability"),
+            ("browser", "Live page (headless Chrome)"),
+        ]
+
+        class AuditError(Exception):
+            pass
+
+        def one_line(text):
+            return " ".join(str(text).split())
+
+        def finish(result, detail, body=""):
+            summary = one_line(f"AWB {result} - {detail}")
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"result={result}\nsummary={summary}\n")
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                f.write(f"## Agentic Web Bench: {result}\n\n{cell(detail)}\n\n{body}\n")
+            print(summary)
+            strict = os.environ["AWB_FAIL_ON_WARN"].strip().lower() == "true"
+            failed = result == "FAIL" or (strict and result == "WARN")
+            if failed:
+                print("::error title=AWB::" + summary.replace("%", "%25"))
+            sys.stdout.flush()
+            sys.exit(1 if failed else 0)
+
+        def cell(text):
+            """Site text is untrusted: keep it on one line and inert in Markdown."""
+            text = html.escape(one_line(text)[:300], quote=False)
+            return re.sub(r"([\\`*_\[\]|~@#:])", lambda m: f"&#{ord(m[1])};", text)
+
+        class Hops(urllib.request.HTTPRedirectHandler):
+            def __init__(self):
+                self.chain, self.cors = [], []
+
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                self.chain.append(newurl)
+                self.cors.append(headers.get("Access-Control-Allow-Origin") or "")
+                return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        def fetch(url, origin):
+            """Read one public file as a page on another site would."""
+            got = {"url": url, "status": 0, "cors": "", "text": "", "chain": []}
+            if urlsplit(url).scheme not in ("http", "https"):
+                return got
+            headers = {"User-Agent": "awb-action", "Accept": "*/*"}
+            if origin:
+                headers["Origin"] = "https://caller.example"
+            for attempt in range(3):
+                if attempt:
+                    time.sleep(2 * attempt)
+                hops = Hops()
+                try:
+                    try:
+                        r = urllib.request.build_opener(hops).open(urllib.request.Request(url, headers=headers), timeout=20)
+                    except urllib.error.HTTPError as e:
+                        r = e
+                    with r:
+                        data = r.read(LIMIT + 1)
+                        got["status"] = r.getcode()
+                        cors = r.headers.get("Access-Control-Allow-Origin") or ""
+                except (OSError, ValueError, http.client.HTTPException) as e:
+                    print(f"  could not read {one_line(url)}: {one_line(e)}")
+                    continue
+                if len(data) > LIMIT:
+                    raise AuditError(f"{url} is larger than 8 MB")
+                # A redirect without a CORS header blocks the browser before the final file.
+                got["cors"] = cors if all(hops.cors) else ""
+                got["text"] = data.decode("utf-8", "replace") if got["status"] == 200 else ""
+                got["chain"] = [url, *hops.chain] if hops.chain else []
+                if got["status"] < 500 and got["status"] != 429:
+                    break
+            print(f"  {got['status']} {one_line(url)}")
+            return got
+
+        def audit(bundle):
+            path = os.path.join(OUT, "bundle.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(bundle, f)
+            run = subprocess.run([os.path.join(OUT, "bin", "awb-site"), path], capture_output=True, timeout=120)
+            if run.returncode != 0:
+                raise AuditError("the auditor stopped: " + run.stderr.decode("utf-8", "replace")[-300:])
+            return json.loads(run.stdout)["findings"]
+
+        def as_object(text):
+            try:
+                value = json.loads(text.lstrip("\ufeff"))
+            except (ValueError, RecursionError):
+                return {}
+            return value if isinstance(value, dict) else {}
+
+        def has_sri(page, name):
+            for tag in re.findall(r"<script\b[^>]*>", page, re.I):
+                if name in tag and re.search(r"\bintegrity\s*=", tag, re.I):
+                    return True
+            return False
+
+        def audit_files(base, origin):
+            manifest = fetch(urljoin(base, "agent-manifest.json"), origin)
+            links = fetch(urljoin(base, "links.json"), origin)
+            doc = as_object(manifest["text"])
+
+            # The reference runtime adds a hocon path to the site folder, even one that starts with "/".
+            listed = doc.get("networks")
+            urls = []
+            for entry in (listed if isinstance(listed, list) else [])[:20]:
+                hocon = entry.get("hocon") if isinstance(entry, dict) else None
+                if isinstance(hocon, str) and hocon.strip():
+                    hocon = hocon.strip()
+                    url = hocon if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", hocon) else urljoin(base, hocon.lstrip("/"))
+                    if url not in urls:
+                        urls.append(url)
+
+            actions = doc.get("actions")
+            module = actions.get("module") if isinstance(actions, dict) else None
+            module = module.strip() if isinstance(module, str) and module.strip() else "bridge-actions.js"
+            bridge = fetch(urljoin(base, module), origin)
+            page = fetch(base, origin)
+
+            def bundle(network, chain):
+                return {
+                    "site_url": base,
+                    "manifest_url": manifest["url"], "manifest_status": manifest["status"],
+                    "manifest_cors": manifest["cors"], "manifest_json": manifest["text"],
+                    "links_status": links["status"], "links_cors": links["cors"], "links_json": links["text"],
+                    "network_url": network["url"], "network_status": network["status"],
+                    "network_cors": network["cors"], "network_json": network["text"],
+                    "bridge_js_status": bridge["status"], "bridge_js_source": bridge["text"],
+                    "bridge_has_sri": has_sri(page["text"], module.rsplit("/", 1)[-1]),
+                    "redirect_chain": chain, "cors_probed_with_origin": origin,
+                }
+
+            networks = [fetch(u, origin) for u in urls] or [{"url": "", "status": 0, "cors": "", "text": "", "chain": []}]
+            found = []
+            for network in networks:
+                for f in audit(bundle(network, manifest["chain"])):
+                    found.append(dict(f, network=network["url"].rsplit("/", 1)[-1]))
+            # The auditor takes one redirect chain at a time.
+            for other in [links, bridge, *networks]:
+                if other["chain"]:
+                    found += [f for f in audit(bundle(networks[0], other["chain"])) if f["code"] == "B5-REDIRECT"]
+            return found
+
+        def audit_page(url):
+            """awb-cdp was written for AWB's own page, so on other sites only portable checks count."""
+            def row(code, severity, summary, evidence=""):
+                return {"code": code, "group": "browser", "severity": severity, "summary": summary, "evidence": evidence, "remediation": ""}
+
+            exe = os.path.join(OUT, "bin", "awb-cdp")
+            if not os.path.exists(exe):
+                return [row("CDP", "INFO", "The browser checks did not run: awb-cdp is not available.")]
+            try:
+                run = subprocess.run([exe, url, "--json"], capture_output=True, timeout=150)
+                report = json.loads(run.stdout)
+            except (subprocess.TimeoutExpired, ValueError):
+                return [row("CDP", "INFO", "The browser checks did not finish.")]
+            if report.get("error"):
+                return [row("CDP", "INFO", "The browser checks could not run.", report["error"])]
+            checks = {c["name"]: c for c in report["checks"]}
+            own_page = checks["engine_wasm"]["ok"]
+            rows = []
+            for name, c in checks.items():
+                detail = c["detail"]
+                if c["ok"]:
+                    rows.append(row(name, "PASS", "The browser check passed.", detail))
+                elif own_page or (name == "key_isolation_p6" and "leaked" in detail):
+                    rows.append(row(name, "FAIL", "The browser check failed.", detail))
+                elif name == "dom_budget":
+                    rows.append(row(name, "WARN", "The page is larger than the official page check scans.", detail))
+                else:
+                    rows.append(row(name, "INFO", "This browser check does not fit the page.", detail))
+            return rows
+
+        def report(target, found):
+            unique = list({(f["code"], f["severity"], f["summary"], f["evidence"]): f for f in found}.values())
+            # Each check counts once, by its worst finding.
+            worst = {}
+            for f in unique:
+                old = worst.get(f["code"])
+                if old is None or RANK[f["severity"]] > RANK[old["severity"]]:
+                    worst[f["code"]] = f
+            count = {s: sum(f["severity"] == s for f in worst.values()) for s in RANK}
+            result = "FAIL" if count["FAIL"] else "WARN" if count["WARN"] else "PASS"
+
+            lines = ["| Area | PASS | WARN | FAIL | INFO |", "| --- | ---: | ---: | ---: | ---: |"]
+            for prefix, label in AREAS:
+                rows = [f["severity"] for f in worst.values() if f["group"].startswith(prefix)]
+                if rows:
+                    lines.append(f"| {label} | " + " | ".join(str(rows.count(s)) for s in ("PASS", "WARN", "FAIL", "INFO")) + " |")
+            problems = sorted((f for f in unique if RANK[f["severity"]] >= 2), key=lambda f: -RANK[f["severity"]])
+            if problems:
+                lines += ["", "| | Check | Finding | Evidence | Fix |", "| --- | --- | --- | --- | --- |"]
+            for f in problems:
+                where = f"{f['network']}: " if f.get("network") and len({x.get("network") for x in found if x.get("network")}) > 1 else ""
+                print(one_line(f"{f['severity']} {f['code']}: {where}{f['summary']} [{f['evidence']}]"))
+                if len(lines) < 200:
+                    lines.append(f"| **{f['severity']}** | {f['code']} | {cell(where + f['summary'])} | {cell(f['evidence'])} | {cell(f['remediation'])} |")
+            for f in unique:
+                if f["group"] == "browser" and RANK[f["severity"]] < 2:
+                    print(one_line(f"{f['severity']} {f['code']}: {f['summary']} [{f['evidence']}]"))
+            lines += ["", "INFO marks a rule that the published files cannot settle. It is not a pass."]
+            finish(result, f"{count['FAIL']} fail, {count['WARN']} warn, {count['PASS']} pass, {count['INFO']} info ({target})", "\n".join(lines))
+
+        def main():
+            url, directory = os.environ["AWB_URL"].strip(), os.environ["AWB_DIRECTORY"].strip()
+            if bool(url) == bool(directory):
+                raise AuditError("set exactly one of the inputs url and directory")
+            if directory:
+                if not os.path.isdir(directory):
+                    raise AuditError(f"directory {directory!r} does not exist; build the site before this step")
+
+                class Quiet(http.server.SimpleHTTPRequestHandler):
+                    def log_message(self, *args):
+                        pass
+
+                server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=directory))
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                base, target = f"http://127.0.0.1:{server.server_address[1]}/", directory
+            else:
+                parts = urlsplit(url)
+                if parts.scheme not in ("http", "https") or not parts.hostname:
+                    raise AuditError("url must be a full http(s) address")
+                folder, _, last = parts.path.rpartition("/")
+                path = f"{folder}/" if "." in last or not last else f"{parts.path}/"
+                base = target = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+            print(f"Auditing {one_line(target)}")
+            # A local server cannot show how the real host sets CORS, so do not measure it there.
+            found = audit_files(base, origin=not directory)
+            report(target, found + audit_page(base))
+
+        try:
+            main()
+        except AuditError as e:
+            finish("FAIL", f"the audit could not run: {e}")

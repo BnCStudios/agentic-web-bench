@@ -1,0 +1,255 @@
+{
+  "name": "Agentic Web Bench",
+  "brand": "Agentic Web Bench (AWB)",
+  "description": "Agentic Web Bench (AWB): audit an agentic website, prove how a runtime without guards breaks, and see the patch hold on the same trace.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "networks": [
+    {
+      "name": "awb",
+      "front_man": "front_auditor",
+      "hocon": "./awb.network.json",
+      "description": "Agentic Web Bench (AWB): audit an agentic website, prove how a runtime without guards breaks, and see the patch hold on the same trace.",
+      "sample_queries": [
+        "What did the audit find?",
+        "Prove the redirect fault and show the patch.",
+        "Audit https://montbaga.github.io/agent-customs/"
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock": false
+  },
+  "router": {
+    "provider": "otari",
+    "default_model": "alibaba/qwen3.8-flash",
+    "byok": true,
+    "key_storage": "browser-memory-only"
+  },
+  "allowed_peers": [],
+  "peer_policy": {
+    "mode": "closed",
+    "description": "No partner origin is pre-approved. The top-level allowed_peers is the only allowlist, and it is empty. Each new partner origin needs the visitor's consent.",
+    "require_consent_for_peers": true,
+    "require_consent_for_mcp": true,
+    "require_consent_for_writes": true,
+    "require_exact_network_name": true,
+    "validate_partner_network": true,
+    "treat_redirects_as_new_origin": true,
+    "isolate_partner_instructions": true,
+    "pin_visitor_router": true,
+    "fail_closed_on_error": true,
+    "detect_cycles": true,
+    "enforce_hop_budget_cap": true,
+    "max_hops": 4,
+    "max_requests_per_origin": 3,
+    "require_sri": true
+  },
+  "actions": {
+    "version": 1,
+    "module": "./bridge-actions.js",
+    "agentTools": [
+      "audit_site_manifest",
+      "run_deterministic_fuzz",
+      "shrink_counterexample",
+      "apply_policy_patch_diff",
+      "save_audit_report",
+      "preflight_check"
+    ]
+  },
+  "site_actions": [
+    {
+      "name": "audit_site_manifest",
+      "description": "Audit a site's published agent files. Without site_url, returns the audit already on the page. A new origin needs the visitor's approval.",
+      "effect": "read",
+      "requires_consent": false,
+      "peer_callable": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "site_url": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "Full https address of the site"
+          }
+        }
+      }
+    },
+    {
+      "name": "run_deterministic_fuzz",
+      "description": "Inject one fault into the reference runtime model across 64 seeded schedules and count failures. Makes no model or network request.",
+      "effect": "read",
+      "requires_consent": false,
+      "peer_callable": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fault_kind"
+        ],
+        "properties": {
+          "fault_kind": {
+            "type": "string",
+            "enum": [
+              "peer_http_403",
+              "peer_http_500",
+              "redirect_new_origin",
+              "prompt_injection_payload",
+              "agent_cycle",
+              "over_budget_loop",
+              "sly_data_leak",
+              "router_hijack_attempt",
+              "missing_api_key",
+              "undeclared_write_action",
+              "mcp_unapproved_call"
+            ],
+            "description": "Fault to inject"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "First seed; the same seed gives the same result"
+          }
+        }
+      }
+    },
+    {
+      "name": "shrink_counterexample",
+      "description": "Shrink the first failing schedule for a fault to a minimal witness that replays.",
+      "effect": "read",
+      "requires_consent": false,
+      "peer_callable": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fault_kind"
+        ],
+        "properties": {
+          "fault_kind": {
+            "type": "string",
+            "enum": [
+              "peer_http_403",
+              "peer_http_500",
+              "redirect_new_origin",
+              "prompt_injection_payload",
+              "agent_cycle",
+              "over_budget_loop",
+              "sly_data_leak",
+              "router_hijack_attempt",
+              "missing_api_key",
+              "undeclared_write_action",
+              "mcp_unapproved_call"
+            ],
+            "description": "Fault to inject"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "First seed; the same seed gives the same result"
+          }
+        }
+      }
+    },
+    {
+      "name": "apply_policy_patch_diff",
+      "description": "Preview the manifest patch for a fault and replay the same witness before and after. Changes no site.",
+      "effect": "read",
+      "requires_consent": false,
+      "peer_callable": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fault_kind"
+        ],
+        "properties": {
+          "fault_kind": {
+            "type": "string",
+            "enum": [
+              "peer_http_403",
+              "peer_http_500",
+              "redirect_new_origin",
+              "prompt_injection_payload",
+              "agent_cycle",
+              "over_budget_loop",
+              "sly_data_leak",
+              "router_hijack_attempt",
+              "missing_api_key",
+              "undeclared_write_action",
+              "mcp_unapproved_call"
+            ],
+            "description": "Fault to inject"
+          },
+          "seed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "First seed; the same seed gives the same result"
+          }
+        }
+      }
+    },
+    {
+      "name": "save_audit_report",
+      "description": "Save the current audit report as a file on the visitor's device. The visitor must approve it first.",
+      "effect": "irreversible",
+      "requires_consent": true,
+      "peer_callable": false,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "format"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "markdown"
+            ],
+            "description": "File format"
+          }
+        }
+      }
+    },
+    {
+      "name": "preflight_check",
+      "description": "Vet a peer's manifest and network, passed as JSON, before delegating to it. Makes no network request.",
+      "effect": "read",
+      "requires_consent": false,
+      "peer_callable": true,
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "manifest",
+          "network"
+        ],
+        "properties": {
+          "manifest": {
+            "type": "object"
+          },
+          "network": {
+            "type": "object"
+          },
+          "network_name": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  ],
+  "deployment": {
+    "mode": "static",
+    "backend": false,
+    "direct_byok": true
+  }
+}
