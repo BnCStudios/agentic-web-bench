@@ -73,6 +73,8 @@ fn writeBound(out: *std.Io.Writer, markup: []const u8) !void {
         .{ " data-awb-placeholder=\"", " placeholder=\"" },
         .{ " data-awb-describedby=\"", " aria-describedby=\"" },
         .{ " data-awb-live=\"", " aria-live=\"" },
+        .{ " data-awb-list=\"", " list=\"" },
+        .{ " data-awb-autocomplete=\"", " autocomplete=\"" },
     };
     const role = " data-role-id=\"";
     var rest = markup;
@@ -104,13 +106,17 @@ test "the page has one script, a policy before it, and every id the controller u
     try std.testing.expectEqual(1, std.mem.count(u8, page, "<script"));
     try std.testing.expect(std.mem.find(u8, page, content_policy).? < std.mem.find(u8, page, "<script").?);
     try std.testing.expect(std.mem.find(u8, page, "data-awb-action") == null);
+    try std.testing.expect(std.mem.find(u8, page, "data-awb-list") == null);
+    try std.testing.expect(std.mem.find(u8, page, "data-awb-autocomplete") == null);
+    try std.testing.expect(std.mem.find(u8, page, "list=\"awb-models\"") != null);
+    try std.testing.expect(std.mem.find(u8, page, "autocomplete=\"off\"") != null);
     try std.testing.expect(std.mem.find(u8, page, " style=\"") == null);
     for ([_][]const u8{
-        "router",       "model",            "api-key",          "key-save",       "site-url",     "audit-button",
-        "save-button",  "fault",            "seed",             "fuzz-button",    "guard-button", "message",
-        "send",         "awb-engine",       "awb-key-status",   "awb-url-status", "awb-presets",  "awb-audit",
-        "awb-prover",   "awb-guard-action", "awb-guard-status", "awb-trace",      "awb-drawer",   "awb-peer-map",
-        "awb-chat-log", "awb-consent",
+        "router",       "load-models",  "model",        "awb-model-list",   "api-key",          "key-save",
+        "site-url",     "audit-button", "save-button",  "fault",            "seed",             "fuzz-button",
+        "guard-button", "message",      "send",         "awb-engine",       "awb-key-status",   "awb-url-status",
+        "awb-presets",  "awb-audit",    "awb-prover",   "awb-guard-action", "awb-guard-status", "awb-trace",
+        "awb-drawer",   "awb-peer-map", "awb-chat-log", "awb-consent",
     }) |id| {
         const attribute = try std.fmt.allocPrint(arena.allocator(), " id=\"{s}\"", .{id});
         try std.testing.expectEqual(1, std.mem.count(u8, page, attribute));
@@ -130,6 +136,7 @@ const page_rules =
     \\:root { background: var(--awb-paper); scrollbar-color: #cfc9bc transparent; }
     \\.burin { overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
     \\.burin #awb-engine { display: contents; }
+    \\.burin #awb-model-list { display: none; }
     \\.burin #awb-engine > .badge { padding: 0; border: 0; border-radius: 0; background: none; color: var(--awb-muted); font-weight: 400; line-height: 1.5; }
     \\.burin h1 { letter-spacing: -0.025em; margin: 8px 0 0; }
     \\.burin small { line-height: 1.45; }

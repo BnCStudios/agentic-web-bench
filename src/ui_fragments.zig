@@ -433,6 +433,17 @@ pub fn note(w: *Writer, comptime tag: []const u8, comptime attrs: []const u8, me
     try w.writeAll("</" ++ tag ++ ">");
 }
 
+/// Datalist of model suggestions for the Model input.
+pub fn modelList(w: *Writer, models: []const []const u8) Writer.Error!void {
+    try w.writeAll("<datalist id=\"awb-models\">");
+    for (models) |id| {
+        try w.writeAll("<option value=\"");
+        try text(w, id);
+        try w.writeAll("\"></option>");
+    }
+    try w.writeAll("</datalist>");
+}
+
 /// The last card of the page, opened. `src/ui_app.zig` draws it closed. `peer_map` is the
 /// fragment that `View.peer_map` drew.
 pub fn openDrawer(w: *Writer, peer_map: []const u8) Writer.Error!void {
@@ -610,4 +621,19 @@ test "out of memory is reported, not hidden" {
     try testing.checkAllAllocationFailures(testing.allocator, renderOnce, .{
         \\{"view":"consent","request":{"request_id":1,"action_name":"a","destination_origin":"d","sanitized_args_json":"{}"}}
     });
+}
+
+test "modelList escapes option values and handles empty slices" {
+    var empty: Writer.Allocating = .init(testing.allocator);
+    defer empty.deinit();
+    try modelList(&empty.writer, &.{});
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", empty.written());
+
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try modelList(&out.writer, &.{ "a/b", "<x\"&>" });
+    try testing.expectEqualStrings(
+        "<datalist id=\"awb-models\"><option value=\"a/b\"></option><option value=\"&lt;x&quot;&amp;&gt;\"></option></datalist>",
+        out.written(),
+    );
 }

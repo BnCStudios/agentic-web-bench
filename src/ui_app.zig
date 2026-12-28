@@ -83,10 +83,16 @@ const stack_below = 720;
 // Burin refuses a password field in a GET form so a key can never reach a URL.
 // The DOM host cancels every submit, and the page's policy has `form-action 'none'`.
 const key_form = ui.Node{ .form = .{ .action = "/key", .method = .post, .children = &.{
-    ui.arrange(.{ .tracks = &.{ .{ .weight = 2 }, .{ .weight = 3 } } }, .{ .row = &.{
+    ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
         .{ .select = .{ .id = 1, .name = "router", .label = "Router", .options = &router_options, .data_attrs = control("router", "router") } },
-        .{ .input = .{ .id = 2, .name = "model", .label = "Model", .value = "alibaba/qwen3.8-flash", .data_attrs = control("model", "model") } },
+        ui.styled(secondary_style, .{ .submit = .{ .id = 5, .label = "Load models", .name = "models_act", .value = "load", .validate = false, .variant = .secondary, .data_attrs = control("load-models", "load-models") } }),
     } }),
+    .{ .input = .{ .id = 2, .name = "model", .label = "Model", .value = "alibaba/qwen3.8-flash", .data_attrs = control("model", "model") ++ &[_]ui.DataAttr{
+        .{ .name = "awb-list", .value = "awb-models" },
+        .{ .name = "awb-autocomplete", .value = "off" },
+        .{ .name = "awb-placeholder", .value = "Type to search or enter model ID" },
+    } } },
+    .{ .fragment = .{ .id = "awb-model-list", .children = &.{} } },
     ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
         .{ .input = .{ .id = 3, .name = "api_key", .label = "API key", .kind = .password, .data_attrs = control("api-key", "api-key") ++ &[_]ui.DataAttr{
             .{ .name = "agent-check", .value = "key" },

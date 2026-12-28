@@ -40,6 +40,7 @@ const max_networks = 5;
 
 const get_file_flags = web.effect_no_store | web.effect_no_referrer | web.effect_manual_redirect | web.effect_read_allow_origin;
 const chat_flags = web.effect_cross_origin | web.effect_no_store | web.effect_no_referrer | web.effect_manual_redirect | web.effect_wipe_body;
+const models_flags = web.effect_cross_origin | web.effect_no_store | web.effect_no_referrer | web.effect_manual_redirect;
 
 const Provider = struct { id: []const u8, base_url: []const u8, model: []const u8 };
 /// The options of the router field in `src/ui_app.zig`.
@@ -147,6 +148,7 @@ const Task = union(enum) {
     own_file: FileName,
     snapshot,
     site_file: FileName,
+    models: usize,
     chat: usize,
     dialog,
     download: Format,
@@ -236,6 +238,7 @@ pub const App = struct {
     own_files_left: u8 = 0,
     audit: Audit = .{},
     is_guarded: bool = false,
+    models_in_flight: bool = false,
     chat_count: u32 = 0,
 
     report: Slot,
@@ -271,6 +274,7 @@ pub const App = struct {
         app.seed.set("1");
         try app.setValue("router", providers[0].id);
         try app.setValue("model", providers[0].model);
+        try app.showModels(&.{});
         try app.setValue("fault", app.fault.label());
         try app.setValue("seed", "1");
         for ([_][]const u8{ "api-key", "site-url", "message" }) |id| try app.setValue(id, "");
@@ -345,6 +349,7 @@ pub const App = struct {
                 try app.showDirectory(if (outcome == .ok and value == 200) bytes else "");
             },
             .site_file => |name| try app.siteFile(name, outcome, value, bytes),
+            .models => |router| try app.modelsReply(router, outcome, value, bytes),
             .chat => |router| try app.chatReply(router, outcome, value, bytes),
             .dialog => try app.settleDialog(outcome),
             .download => |format| try app.chat("AWB", if (outcome == .ok)
@@ -361,8 +366,9 @@ pub const App = struct {
     }
 
     fn click(app: *App, trusted: bool, action: []const u8) !void {
-        const Click = enum { @"key-save", audit, save, fuzz, guard, copy, send };
+        const Click = enum { @"load-models", @"key-save", audit, save, fuzz, guard, copy, send };
         if (std.meta.stringToEnum(Click, action)) |known| return switch (known) {
+            .@"load-models" => app.loadModels(),
             .@"key-save" => app.useKey(),
             .audit => app.auditSite(),
             .save => if (app.report.len > 0) app.ask(.{ .save = .markdown }),
@@ -401,6 +407,10 @@ pub const App = struct {
     fn outOfMemory(app: *App) void {
         app.scratch.reset();
         const text = "This needs more memory than the page has, so it stopped.";
+        if (app.models_in_flight) {
+            app.models_in_flight = false;
+            app.setDisabled("load-models", false) catch {};
+        }
         if (app.audit.is_running) {
             app.audit = .{};
             app.setDisabled("audit-button", false) catch {};
@@ -1005,14 +1015,84 @@ pub const App = struct {
         return routerOrigin(router)["https://".len..];
     }
 
+    fn showModels(app: *App, list: []const []const u8) !void {
+        var out: Writer.Allocating = .init(app.temp());
+        ui.modelList(&out.writer, list) catch return error.OutOfMemory;
+        try app.region("awb-model-list", out.written());
+    }
+
+    fn loadModels(app: *App) !void {
+        if (app.models_in_flight) return;
+        const router = app.router;
+        const endpoint = try app.fmt("{s}/models", .{providers[router].base_url});
+        const key = app.vault.keyForAttachment(endpoint);
+        app.models_in_flight = true;
+        try app.setDisabled("load-models", true);
+        try app.keyStatus(try app.fmt("Loading models from {s}...", .{routerHost(router)}));
+        try app.request(.{ .models = router }, .{
+            .op = .http_fetch,
+            .method = .get,
+            .flags = if (key != null) chat_flags else models_flags,
+            .value = max_reply_bytes,
+            .target = endpoint,
+            .meta = if (key) |k| try app.fmt("Authorization: Bearer {s}", .{k}) else "",
+        });
+    }
+
+    fn modelIdLessThan(_: void, a: []const u8, b: []const u8) bool {
+        return std.mem.order(u8, a, b) == .lt;
+    }
+
+    fn modelsReply(app: *App, router: usize, outcome: web.EffectOutcome, status: u32, bytes: []const u8) !void {
+        if (router != app.router) return;
+        app.models_in_flight = false;
+        try app.setDisabled("load-models", false);
+        const host = routerHost(router);
+        if (outcome == .too_large) return app.keyStatus(try app.fmt("Model list from {s} was over 1 MB. Enter a model ID directly.", .{host}));
+        if (outcome != .ok) return app.keyStatus(try app.fmt("Could not reach {s} to list models. Enter a model ID directly.", .{host}));
+        if (status == web.http_status_redirect_blocked) return app.keyStatus(try app.fmt("{s} redirected the model list request, so it was stopped.", .{host}));
+        if (status == 401 or status == 403) return app.keyStatus(try app.fmt("{s} requires an API key to list models (HTTP {d}). Paste a key and select Use key, or enter a model ID directly.", .{ host, status }));
+        if (status < 200 or status > 299) return app.keyStatus(try app.fmt("{s} answered HTTP {d} for /models. Enter a model ID directly.", .{ host, status }));
+
+        const parsed: Value = std.json.parseFromSliceLeaky(Value, app.temp(), bytes, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => .null,
+        };
+        const raw_items = blk: {
+            const data = items(get(parsed, "data"));
+            if (data.len > 0) break :blk data;
+            break :blk items(get(parsed, "models"));
+        };
+        var ids: std.ArrayList([]const u8) = .empty;
+        for (raw_items) |entry| {
+            const id = str(entry, "id");
+            const chosen = if (id.len > 0) id else str(entry, "name");
+            if (chosen.len == 0 or chosen.len > 200) continue;
+            try ids.append(app.temp(), try toUtf8(app.temp(), chosen));
+        }
+        if (ids.items.len == 0) return app.keyStatus(try app.fmt("No models listed by {s}. Enter a model ID directly.", .{host}));
+        std.mem.sort([]const u8, ids.items, {}, modelIdLessThan);
+        var unique: std.ArrayList([]const u8) = .empty;
+        for (ids.items) |id| {
+            if (unique.items.len > 0 and std.mem.eql(u8, unique.items[unique.items.len - 1], id)) continue;
+            try unique.append(app.temp(), id);
+            if (unique.items.len == 500) break;
+        }
+        try app.showModels(unique.items);
+        try app.keyStatus(try app.fmt("Loaded {d} models from {s}. Type in Model to search.", .{ unique.items.len, host }));
+    }
+
     fn changeRouter(app: *App, id: []const u8) !void {
         const router = for (providers, 0..) |p, i| {
             if (std.mem.eql(u8, p.id, id)) break i;
         } else return;
         if (router == app.router) return; // `input` and `change` both report one choice.
         app.router = router;
+        app.models_in_flight = false;
+        try app.setDisabled("load-models", false);
         app.model_name.set(providers[router].model);
         try app.setValue("model", providers[router].model);
+        try app.showModels(&.{});
         // A key belongs to the router it was entered for.
         const had_key = app.vault.slot.key_len > 0;
         app.vault.clearKey();
@@ -1397,6 +1477,7 @@ test "boot audits this site, runs the first fault and draws the directory" {
     defer h.destroy();
     try h.boot();
     try expectHas(try h.lastPatch("awb-engine"), "Engine: WASM");
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
     try expectHas(try h.lastPatch("awb-audit"), "This site. Reads published files only");
     try expectHas(try h.lastPatch("awb-prover"), "64 of 64 schedules");
     try expectHas(try h.lastPatch("awb-presets"), "<option value=\"https://a.example/\">A (3 pass, 0 fail)");
@@ -1658,4 +1739,58 @@ test "addresses resolve as a browser resolves them" {
         const got = try resolve(a, base, case[0]);
         if (case[1]) |want| try testing.expectEqualStrings(want, got.?) else try testing.expectEqual(null, got);
     }
+}
+
+test "model list starts empty, clears on router change, and load-models supports key, no-key, errors and stale replies" {
+    const h = try Harness.create();
+    defer h.destroy();
+    try h.boot();
+    try testing.expectEqual(0, h.crossOriginCount());
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
+
+    // Switching router keeps the datalist empty with zero network traffic.
+    try h.edit("router", "openrouter");
+    try testing.expectEqual(0, h.crossOriginCount());
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
+
+    // Load models without a key sends no Authorization header.
+    try h.click(true, "load-models", .{});
+    const no_key_req = try h.last(.http_fetch);
+    try testing.expectEqualStrings("https://openrouter.ai/api/v1/models", no_key_req.target);
+    try testing.expectEqual(web.HttpMethod.get, no_key_req.method);
+    try testing.expectEqual(models_flags, no_key_req.flags);
+    try testing.expectEqualStrings("", no_key_req.meta);
+    try h.done(no_key_req.request_id, .ok, 401, "{}");
+    try expectHas(try h.lastPatch("awb-key-status"), "requires an API key to list models (HTTP 401)");
+    try testing.expectEqual(0, (try h.last(.set_disabled)).value);
+
+    // Load models with a key sends Authorization header, wipes outbox on ack, sorts/dedupes/escapes IDs.
+    const key = "awb-model-test-key-0123456";
+    try h.edit("api-key", key);
+    try h.click(true, "key-save", .{});
+    _ = h.app.domEvent(.click, true, "load-models", "");
+    const used = h.app.outbox.end_index;
+    try testing.expect(std.mem.find(u8, h.buffers.outbox[0..used], key) != null);
+    try h.pump();
+    try testing.expect(std.mem.find(u8, h.buffers.outbox[0..used], key) == null);
+    const key_req = try h.last(.http_fetch);
+    try testing.expectEqual(chat_flags, key_req.flags);
+    try expectHas(key_req.meta, "Authorization: Bearer " ++ key);
+    try h.done(key_req.request_id, .ok, 200,
+        \\{"data":[{"id":"z/model"},{"id":"a/model"},{"id":"a/model"},{"id":"<b>\"x\"</b>"},{"id":""}]}
+    );
+    const list_html = try h.lastPatch("awb-model-list");
+    try testing.expectEqualStrings(
+        "<datalist id=\"awb-models\"><option value=\"&lt;b&gt;&quot;x&quot;&lt;/b&gt;\"></option><option value=\"a/model\"></option><option value=\"z/model\"></option></datalist>",
+        list_html,
+    );
+    try expectHas(try h.lastPatch("awb-key-status"), "Loaded 3 models from openrouter.ai");
+
+    // Switching routers clears the previous live list, and stale replies are ignored.
+    try h.click(true, "load-models", .{});
+    const stale_req = try h.last(.http_fetch);
+    try h.edit("router", "groq");
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
+    try h.done(stale_req.request_id, .ok, 200, "{\"data\":[{\"id\":\"stale/should-not-appear\"}]}");
+    try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
 }
