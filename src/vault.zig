@@ -29,13 +29,17 @@ pub const max_consents = 16;
 const max_host_len = 253;
 const max_origin_len = "https://".len + max_host_len + ":65535".len;
 
-pub const ActionKind = enum(u8) { read_local, irreversible_write, peer_contact, mcp_discovery, mcp_call };
+/// `local_write` saves a file on the visitor's device. It has no address and no origin caps, but
+/// needs the same single-use approval as every other write.
+pub const ActionKind = enum(u8) { read_local, irreversible_write, peer_contact, mcp_discovery, mcp_call, local_write };
+
+/// What a consent card shows as the destination of a `local_write`.
+pub const local_destination = "This device (downloads folder)";
 
 /// One action an agent wants to take. Slices are only borrowed during the call.
 pub const ActionRequest = struct {
     kind: ActionKind,
-    /// Full destination URL. May be empty only for `read_local`; a local write
-    /// should name the site's own origin so that the card can show it.
+    /// Full destination URL. Empty for `local_write`, and may be empty for `read_local`.
     target_url: []const u8 = "",
     action_name: []const u8,
     purpose: []const u8 = "",
@@ -212,6 +216,7 @@ pub const Vault = struct {
         if (!self.assertNoKeyLeak(action.purpose)) return .{ .deny_secret_leak = "secret detected in action purpose" };
 
         if (action.kind == .read_local and action.target_url.len == 0) return .allow;
+        if (action.kind == .local_write) return self.evaluateLocalWrite(allocator, action);
 
         const parsed = parseUrl(action.target_url) orelse
             return .{ .deny_origin = "destination is not a valid http(s) URL" };
@@ -241,8 +246,30 @@ pub const Vault = struct {
             return .allow;
         }
 
+        return self.askConsent(allocator, action, digest, origin, budget);
+    }
+
+    fn evaluateLocalWrite(self: *Vault, allocator: Allocator, action: ActionRequest) !GateDecision {
+        if (action.target_url.len != 0) return .{ .deny_origin = "a local write has no destination URL" };
+        const digest = actionDigest(action);
+        if (self.findConsent(digest)) |consent| if (consent.state == .approved) {
+            consent.* = .{};
+            return .allow;
+        };
+        return self.askConsent(allocator, action, digest, local_destination, .{ .requests_cap = 1 });
+    }
+
+    /// Returns the card for `action`, and reuses its entry while one is pending.
+    fn askConsent(
+        self: *Vault,
+        allocator: Allocator,
+        action: ActionRequest,
+        digest: [Sha256.digest_length]u8,
+        shown_destination: []const u8,
+        budget: BudgetSlot,
+    ) !GateDecision {
         // Allocate before touching the table, so failure leaves no orphan entry.
-        const destination = try allocator.dupe(u8, origin);
+        const destination = try allocator.dupe(u8, shown_destination);
         errdefer allocator.free(destination);
         const name = try self.scrubSecrets(allocator, action.action_name);
         errdefer allocator.free(name);
@@ -251,12 +278,12 @@ pub const Vault = struct {
         const args = try self.scrubSecrets(allocator, action.args_json);
         errdefer allocator.free(args);
 
-        const consent = existing orelse try self.newConsent(digest);
+        const consent = self.findConsent(digest) orelse try self.newConsent(digest);
         return .{ .require_consent = .{
             .id = consent.id,
             .kind = switch (action.kind) {
                 .read_local => unreachable,
-                .irreversible_write => .irreversible_write,
+                .irreversible_write, .local_write => .irreversible_write,
                 .peer_contact => .peer_contact,
                 .mcp_discovery => .mcp_discovery,
                 .mcp_call => .mcp_call,
@@ -267,7 +294,7 @@ pub const Vault = struct {
             .sanitized_args_json = args,
             .origin_requests_used = budget.requestsCommitted(),
             .origin_requests_cap = budget.requests_cap,
-            .estimated_spend_micro_usd = estimate,
+            .estimated_spend_micro_usd = action.estimated_spend_micro_usd,
             .spend_cap_micro_usd = budget.spend_cap,
         } };
     }
@@ -474,6 +501,18 @@ const ParsedUrl = struct {
             (isIpv4(self.host) and std.mem.startsWith(u8, self.host, "127."));
     }
 };
+
+/// Lower-cased origin of `url` without a default port, or null where `extractOrigin` is null.
+pub fn canonicalOrigin(allocator: Allocator, url: []const u8) Allocator.Error!?[]u8 {
+    const parsed = parseUrl(url) orelse return null;
+    var buf: [max_origin_len]u8 = undefined;
+    return try allocator.dupe(u8, parsed.canonical(&buf));
+}
+
+/// Whether `url` is on this computer, where plain http is acceptable.
+pub fn isLoopbackUrl(url: []const u8) bool {
+    return if (parseUrl(url)) |parsed| parsed.isLoopback() else false;
+}
 
 /// Returns the `scheme://host[:port]` prefix of an absolute http(s) URL, or null.
 /// Anything browsers may interpret differently from this parser is refused:
@@ -1401,6 +1440,22 @@ test "vault read_local cannot be used to reach another origin" {
         a.target_url = url;
         try expectDecision(&v, .deny_origin, a);
     }
+}
+
+test "vault local write needs one approval for each exact file" {
+    var v = try testVault();
+    var save: ActionRequest = .{ .kind = .local_write, .action_name = "save_audit_report", .args_json = "{\"file\":\"a.md\"}" };
+    const asked = try v.evaluateAction(testing.allocator, save);
+    defer asked.deinit(testing.allocator);
+    try testing.expectEqualStrings(local_destination, asked.require_consent.destination_origin);
+    try testing.expect(v.approveConsent(asked.require_consent.id));
+    save.args_json = "{\"file\":\"b.md\"}";
+    _ = try expectAsks(&v, save);
+    save.args_json = "{\"file\":\"a.md\"}";
+    try expectDecision(&v, .allow, save);
+    _ = try expectAsks(&v, save);
+    save.target_url = "https://evil.example/";
+    try expectDecision(&v, .deny_origin, save);
 }
 
 test "vault approval is single-use" {

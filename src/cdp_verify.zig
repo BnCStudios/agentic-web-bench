@@ -745,9 +745,9 @@ pub const Report = struct {
 
 const js_engine =
     \\(() => {
-    \\  const node = document.querySelector("#engine");
+    \\  const node = document.querySelector(".badge");
     \\  const text = (node?.textContent ?? "").trim();
-    \\  return { ok: text.includes("Engine: WASM"), detail: node ? `#engine reads "${text.slice(0, 120)}"` : "#engine is missing" };
+    \\  return { ok: text.includes("Engine: WASM"), detail: node ? `.badge reads "${text.slice(0, 120)}"` : ".badge is missing" };
     \\})()
 ;
 
@@ -768,35 +768,37 @@ const js_hooks =
 
 const js_save_ready =
     \\(() => {
-    \\  const button = document.querySelector("#save-button");
-    \\  return { ok: !!button && !button.disabled, detail: button ? "#save-button never became enabled" : "#save-button is missing" };
+    \\  const button = document.querySelector('[data-role-id="save-button"]');
+    \\  // The button works from the start, but there is nothing to save before the first audit.
+    \\  const audited = !!document.querySelector("#awb-audit .awb-counts");
+    \\  return { ok: !!button && !button.disabled && audited, detail: button ? "the first audit never appeared" : "the save button is missing" };
     \\})()
 ;
 
 /// A dialog that is already open would make the check pass without the click doing anything.
 const js_save_click =
     \\(() => {
-    \\  const dialog = document.querySelector("dialog#consent");
-    \\  if (!dialog) return { ok: false, detail: "<dialog id=consent> is missing" };
+    \\  const dialog = document.querySelector("dialog#awb-consent");
+    \\  if (!dialog) return { ok: false, detail: "<dialog id=awb-consent> is missing" };
     \\  if (dialog.open) return { ok: false, detail: "the consent dialog was open before the click" };
-    \\  document.querySelector("#save-button").click();
+    \\  document.querySelector('[data-role-id="save-button"]').click();
     \\  return { ok: true, detail: "" };
     \\})()
 ;
 
 const js_consent_open =
     \\(() => {
-    \\  const dialog = document.querySelector("dialog#consent[open]");
+    \\  const dialog = document.querySelector("dialog#awb-consent[open]");
     \\  const ok = !!dialog && dialog.getClientRects().length > 0;
-    \\  return { ok, detail: ok ? "#save-button opened the consent dialog" : "#save-button did not open a visible consent dialog" };
+    \\  return { ok, detail: ok ? "the save button opened the consent dialog" : "the save button did not open a visible consent dialog" };
     \\})()
 ;
 
 /// Decline, so that nothing is saved.
 const js_consent_dismiss =
     \\(() => {
-    \\  const dialog = document.querySelector("dialog#consent");
-    \\  document.querySelector("#consent-deny")?.click();
+    \\  const dialog = document.querySelector("dialog#awb-consent");
+    \\  document.querySelector("#awb-consent-deny")?.click();
     \\  if (dialog?.open) dialog.close();
     \\  return { ok: true, detail: "" };
     \\})()

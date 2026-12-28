@@ -248,8 +248,9 @@ runs:
 
             actions = doc.get("actions")
             module = actions.get("module") if isinstance(actions, dict) else None
-            module = module.strip() if isinstance(module, str) and module.strip() else "bridge-actions.js"
-            bridge = fetch(urljoin(base, module), origin)
+            module = module.strip() if isinstance(module, str) else ""
+            # A site can have no action script, as when its actions are compiled to WebAssembly.
+            bridge = fetch(urljoin(base, module), origin) if module else {"url": "", "status": 0, "cors": "", "text": "", "chain": []}
             page = fetch(base, origin)
 
             def bundle(network, chain):
@@ -261,7 +262,7 @@ runs:
                     "network_url": network["url"], "network_status": network["status"],
                     "network_cors": network["cors"], "network_json": network["text"],
                     "bridge_js_status": bridge["status"], "bridge_js_source": bridge["text"],
-                    "bridge_has_sri": has_sri(page["text"], module.rsplit("/", 1)[-1]),
+                    "bridge_has_sri": bool(module) and has_sri(page["text"], module.rsplit("/", 1)[-1]),
                     "redirect_chain": chain, "cors_probed_with_origin": origin,
                 }
 

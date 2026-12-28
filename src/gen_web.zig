@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const burin = @import("burin");
+const fragments = @import("ui_fragments.zig");
 const ui_app = @import("ui_app.zig");
 
 pub fn main(init: std.process.Init) !void {
@@ -15,18 +16,8 @@ pub fn main(init: std.process.Init) !void {
     const css_dir = try std.fs.path.join(alloc, &.{ out_dir, "_burin" });
     try cwd.createDirPath(io, css_dir);
 
-    var state: burin.ui.State = .{ .page = 0 };
     var html_out: std.Io.Writer.Allocating = .init(alloc);
-    defer html_out.deinit();
-    try burin.ui.web.documentWithOptions(ui_app.app, &state, &html_out.writer, .{
-        .navigation = false,
-        .fragments = false,
-        .color_scheme = .light,
-        .theme_color = 0xfaf9f5ff,
-        .stylesheet_href = "./_burin/components.css",
-        .manifest_href = "./agent-manifest.json",
-        .module_scripts = &.{"./awb_bridge.mjs"},
-    });
+    try writePage(alloc, &html_out.writer);
 
     var css_out: std.Io.Writer.Allocating = .init(alloc);
     defer css_out.deinit();
@@ -38,6 +29,92 @@ pub fn main(init: std.process.Init) !void {
     try cwd.writeFile(io, .{ .sub_path = html_path, .data = html_out.written() });
     const css_path = try std.fs.path.join(alloc, &.{ out_dir, "_burin/components.css" });
     try cwd.writeFile(io, .{ .sub_path = css_path, .data = css_out.written() });
+}
+
+/// Every script and style is a file of this site. `'wasm-unsafe-eval'` lets the page compile
+/// `awb.wasm`; it allows no JavaScript `eval`.
+const content_policy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; " ++
+    "connect-src 'self' https:; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; " ++
+    "form-action 'none'; object-src 'none';";
+
+/// Bounds every request, including the model's answer, because the host has one limit for all.
+const fetch_timeout_ms = "60000";
+
+/// Burin's own `documentWithOptions` has no place for a policy, for the host script's settings or
+/// for a `<dialog>`, so this writes the document around Burin's `workspace`.
+fn writePage(alloc: std.mem.Allocator, out: *std.Io.Writer) !void {
+    const app = ui_app.app;
+    try burin.ui.validate(app);
+    const doc: burin.html.Document = .{ .title = app.pages[0].title };
+    try doc.openHead(out);
+    try out.writeAll("<meta http-equiv=\"Content-Security-Policy\" content=\"" ++ content_policy ++ "\">" ++
+        "<meta name=\"color-scheme\" content=\"light\"><meta name=\"theme-color\" content=\"#faf9f5\">" ++
+        "<link rel=\"agent-manifest\" href=\"./agent-manifest.json\">" ++
+        "<link rel=\"stylesheet\" href=\"./_burin/components.css\">" ++
+        "<script type=\"module\" src=\"./_burin/burin_dom_effects.mjs\" data-burin-dom-wasm=\"./awb.wasm\" " ++
+        "data-burin-fetch-timeout-ms=\"" ++ fetch_timeout_ms ++ "\"></script>");
+    try doc.openBody(out);
+    try out.writeAll("<div class=\"burin\">");
+    var workspace: std.Io.Writer.Allocating = .init(alloc);
+    const state: burin.ui.State = .{ .page = 0 };
+    try burin.ui.web.workspace(app, &state, &workspace.writer, .{});
+    try writeBound(out, workspace.written());
+    const dialog = fragments.consent_dialog;
+    try out.writeAll("<dialog id=\"" ++ dialog ++ "\" aria-labelledby=\"" ++ dialog ++ "-title\"></dialog></div>");
+    try doc.end(out);
+}
+
+/// Copies Burin's HTML and turns the attribute names of `src/ui_app.zig` into the ones that the
+/// DOM host and the browser read. Burin escapes every quote in a value, so ` data-x="` can only
+/// be an attribute.
+fn writeBound(out: *std.Io.Writer, markup: []const u8) !void {
+    const names = [_]struct { []const u8, []const u8 }{
+        .{ " data-awb-action=\"", " data-burin-action=\"" },
+        .{ " data-awb-placeholder=\"", " placeholder=\"" },
+        .{ " data-awb-describedby=\"", " aria-describedby=\"" },
+        .{ " data-awb-live=\"", " aria-live=\"" },
+    };
+    const role = " data-role-id=\"";
+    var rest = markup;
+    scan: while (rest.len > 0) {
+        if (rest[0] == ' ') {
+            for (names) |name| if (std.mem.startsWith(u8, rest, name[0])) {
+                try out.writeAll(name[1]);
+                rest = rest[name[0].len..];
+                continue :scan;
+            };
+            if (std.mem.startsWith(u8, rest, role)) {
+                const value = rest[role.len..][0 .. std.mem.findScalar(u8, rest[role.len..], '"').? + 1];
+                try out.print(" id=\"{s}{s}{s}", .{ value, role, value });
+                rest = rest[role.len + value.len ..];
+                continue;
+            }
+        }
+        try out.writeByte(rest[0]);
+        rest = rest[1..];
+    }
+}
+
+test "the page has one script, a policy before it, and every id the controller uses" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena.allocator());
+    try writePage(arena.allocator(), &out.writer);
+    const page = out.written();
+    try std.testing.expectEqual(1, std.mem.count(u8, page, "<script"));
+    try std.testing.expect(std.mem.find(u8, page, content_policy).? < std.mem.find(u8, page, "<script").?);
+    try std.testing.expect(std.mem.find(u8, page, "data-awb-action") == null);
+    try std.testing.expect(std.mem.find(u8, page, " style=\"") == null);
+    for ([_][]const u8{
+        "router",       "model",            "api-key",          "key-save",       "site-url",     "audit-button",
+        "save-button",  "fault",            "seed",             "fuzz-button",    "guard-button", "message",
+        "send",         "awb-engine",       "awb-key-status",   "awb-url-status", "awb-presets",  "awb-audit",
+        "awb-prover",   "awb-guard-action", "awb-guard-status", "awb-trace",      "awb-drawer",   "awb-peer-map",
+        "awb-chat-log", "awb-consent",
+    }) |id| {
+        const attribute = try std.fmt.allocPrint(arena.allocator(), " id=\"{s}\"", .{id});
+        try std.testing.expectEqual(1, std.mem.count(u8, page, attribute));
+    }
 }
 
 /// Publishes the colors of `src/ui_app.zig` as `--awb-*` for the rules below.
@@ -52,6 +129,8 @@ fn writePalette(w: *std.Io.Writer) !void {
 const page_rules =
     \\:root { background: var(--awb-paper); scrollbar-color: #cfc9bc transparent; }
     \\.burin { overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+    \\.burin #awb-engine { display: contents; }
+    \\.burin #awb-engine > .badge { padding: 0; border: 0; border-radius: 0; background: none; color: var(--awb-muted); font-weight: 400; line-height: 1.5; }
     \\.burin h1 { letter-spacing: -0.025em; margin: 8px 0 0; }
     \\.burin small { line-height: 1.45; }
     \\.burin main > .row { align-items: baseline; padding-bottom: 12px; border-bottom: 1px solid var(--awb-border); }
@@ -74,10 +153,10 @@ const page_rules =
     \\.burin button:is([data-burin-style], .awb-btn-secondary):hover { background: var(--awb-accent-tint); border-color: var(--awb-accent); }
     \\.burin button:disabled { opacity: 0.5; cursor: default; }
     \\.burin :focus-visible { outline: 2px solid var(--awb-accent); outline-offset: 2px; }
-    \\.burin main > details > summary { font-size: 15px; font-weight: 600; }
+    \\.burin main > section > details > summary { font-size: 15px; font-weight: 600; }
     \\/* The open summary keeps 16px below its text; pull the content up to a 12px gap. */
-    \\.burin main > details > .column { margin-top: -4px; }
-    \\.burin main > :is(.column, details) small { line-height: inherit; }
+    \\.burin main > section > details > .column { margin-top: -4px; gap: 12px; }
+    \\.burin main > :is(.column, section) small { line-height: inherit; }
     \\.burin [data-burin-region] > :is(small, span) { display: block; font-size: 13px; line-height: 1.45; }
     \\.burin pre[data-burin-code] { padding: 12px; max-height: 240px; overflow: auto; scrollbar-width: thin; border-radius: 4px; background: var(--awb-input); border: 1px solid var(--awb-border); color: var(--awb-ink); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; }
     \\
@@ -91,7 +170,7 @@ const page_rules =
     \\.burin .awb-info { color: var(--awb-muted); }
     \\
     \\.burin .awb-btn-secondary { background: var(--awb-surface); color: var(--awb-ink); border: 1px solid var(--awb-control); }
-    \\.burin input[aria-invalid="true"] { border-color: var(--awb-fail); }
+    \\.burin form:has(#awb-url-status .awb-fail) input[name="site_url"] { border-color: var(--awb-fail); }
     \\.burin #awb-url-status:empty { margin-top: -8px; }
     \\
     \\.burin .awb-counts { display: flex; flex-wrap: wrap; gap: 16px; font-family: var(--awb-mono); font-size: 13px; font-weight: 600; }
@@ -119,11 +198,17 @@ const page_rules =
     \\.burin .awb-details > pre[data-burin-code] { margin-top: 8px; }
     \\.burin .awb-repro { position: relative; }
     \\.burin .awb-repro > .awb-details > summary { padding-right: 120px; font-size: 15px; font-weight: 600; line-height: 36px; color: var(--awb-ink); }
-    \\.burin .awb-repro > button { position: absolute; top: 0; right: 0; }
+    \\.burin .awb-repro > section { position: absolute; top: 0; right: 0; }
     \\.burin .awb-map { max-width: 100%; height: auto; border: 1px solid var(--awb-border); border-radius: 4px; background: var(--awb-surface); }
     \\
-    \\.burin #awb-chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 360px; padding: 12px 0; overflow-y: auto; border: solid var(--awb-border); border-width: 1px 0; }
+    \\/* Only the chat log gives way when the panel is full. */
+    \\.burin .workspace > aside > :not(#awb-chat-log) { flex-shrink: 0; }
+    \\/* Reversed with one child, so the log stays scrolled to the newest message. */
+    \\.burin #awb-chat-log { display: flex; flex-direction: column-reverse; max-height: 360px; padding: 12px 0; overflow-y: auto; border: solid var(--awb-border); border-width: 1px 0; }
     \\.burin #awb-chat-log:empty { padding: 0; border-bottom-width: 0; }
+    \\.burin .awb-log { display: flex; flex-direction: column; gap: 8px; }
+    \\/* Each message brings the empty region that the next one fills. */
+    \\.burin .awb-log [data-burin-region] { display: contents; }
     \\.burin .awb-msg { padding: 8px 12px; border-radius: 4px; border: 1px solid var(--awb-border); background: var(--awb-surface); font-size: 13px; white-space: pre-wrap; }
     \\.burin .awb-msg > small { display: block; font-size: 12px; }
     \\.burin .awb-msg-user { background: var(--awb-input); }

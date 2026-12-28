@@ -39,12 +39,28 @@ pub fn build(b: *std.Build) void {
     });
     const run_mcp_tests = b.addRunArtifact(b.addTest(.{ .root_module = mcp_mod }));
 
+    const burin_dep = b.dependency("burin", .{
+        .target = target,
+        .optimize = optimize,
+        .sluice = false,
+    });
+
+    // The page controller, played against a fake browser host.
+    const contract_mod = b.createModule(.{
+        .root_source_file = b.path("src/oaw_contract.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    contract_mod.addImport("burin", burin_dep.module("burin"));
+    const run_contract_tests = b.addRunArtifact(b.addTest(.{ .root_module = contract_mod }));
+
     const test_step = b.step("test", "Run Agentic Web Bench unit tests");
     test_step.dependOn(&run_unit_tests.step);
     test_step.dependOn(&run_server_tests.step);
     test_step.dependOn(&run_sluice_tests.step);
     test_step.dependOn(&run_cdp_tests.step);
     test_step.dependOn(&run_mcp_tests.step);
+    test_step.dependOn(&run_contract_tests.step);
 
     // Real wasm32-freestanding binary with exported ABI 1 entrypoints.
     const wasm_target = b.resolveTargetQuery(.{
@@ -56,6 +72,12 @@ pub fn build(b: *std.Build) void {
         .target = wasm_target,
         .optimize = .ReleaseSmall,
     });
+    const burin_wasm_dep = b.dependency("burin", .{
+        .target = wasm_target,
+        .optimize = std.builtin.OptimizeMode.ReleaseSmall,
+        .sluice = false,
+    });
+    wasm_mod.addImport("burin", burin_wasm_dep.module("burin"));
     const wasm_exe = b.addExecutable(.{
         .name = "awb",
         .root_module = wasm_mod,
@@ -67,17 +89,13 @@ pub fn build(b: *std.Build) void {
     wasm_step.dependOn(&wasm_exe.step);
 
     // Generate static index.html and _burin/components.css purely from Zig via Burin.
-    const burin_dep = b.dependency("burin", .{
-        .target = target,
-        .optimize = optimize,
-        .sluice = false,
-    });
     const gen_web_mod = b.createModule(.{
         .root_source_file = b.path("src/gen_web.zig"),
         .target = target,
         .optimize = optimize,
     });
     gen_web_mod.addImport("burin", burin_dep.module("burin"));
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = gen_web_mod })).step);
     const gen_web_exe = b.addExecutable(.{
         .name = "awb-gen-web",
         .root_module = gen_web_mod,
@@ -101,6 +119,11 @@ pub fn build(b: *std.Build) void {
     });
 
     const web_step = b.step("web", "Generate Burin HTML/CSS and build awb.wasm into zig-out/web");
+    // Burin's browser host. This repository has no script of its own.
+    inline for (.{ "burin_effects.mjs", "burin_dom_effects.mjs" }) |file| {
+        const install_host = b.addInstallFileWithDir(burin_dep.path("hosts/web/" ++ file), .{ .custom = "web/_burin" }, file);
+        web_step.dependOn(&install_host.step);
+    }
     web_step.dependOn(&install_wasm.step);
     web_step.dependOn(&web_assets.step);
     web_step.dependOn(&install_gen_web.step);

@@ -13,7 +13,7 @@ Instead of wiring up live LLM keys and hoping multi-agent sites do not leak secr
 
 ## Quick Start
 
-Requires Zig `0.17.1`. All UI markup and styles are generated straight from Zig with no hand-written HTML or CSS files in the repo, and the static output works at `/` or under a subpath.
+Requires Zig `0.17.1`. The repo has no hand-written JavaScript, HTML or CSS files: Zig generates the markup and styles, all page logic runs in `awb.wasm`, and `zig build web` copies Burin's small browser host next to it. The static output works at `/` or under a subpath.
 
 ```sh
 zig build audit    # run format check, unit tests, and WebAssembly build

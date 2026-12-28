@@ -306,6 +306,47 @@ pub fn parseRepro(allocator: Allocator, repro_json: []const u8) !std.json.Parsed
 }
 
 // ---------------------------------------------------------------------------
+// Fuzzing many schedules
+// ---------------------------------------------------------------------------
+
+pub const FuzzResult = struct {
+    schedules: u32,
+    failures: u32,
+    /// Engine runs that shrinking the witness took.
+    shrink_runs: u32 = 0,
+    /// From the first schedule that failed. The caller owns its `repro_json`.
+    witness: ?model.ShrunkWitness = null,
+};
+
+/// Run `schedules` plans for `fault` with consecutive seeds, and shrink only the first that
+/// fails. Every schedule reuses one scratch arena, so memory does not grow with their number.
+/// An error ends the run: a schedule that could not run must not count as one that passed.
+pub fn fuzz(
+    allocator: Allocator,
+    fault: model.FaultKind,
+    seed: u64,
+    guard: model.PolicyGuard,
+    schedules: u32,
+) !FuzzResult {
+    var result: FuzzResult = .{ .schedules = schedules, .failures = 0 };
+    errdefer if (result.witness) |w| allocator.free(w.repro_json);
+    var scratch: std.heap.ArenaAllocator = .init(allocator);
+    defer scratch.deinit();
+    for (0..schedules) |i| {
+        _ = scratch.reset(.retain_capacity);
+        const run_seed = seed +% i;
+        const plan = try generateFuzzPlan(scratch.allocator(), run_seed, fault, suite_step_count);
+        if (!(try engine.runPlan(scratch.allocator(), run_seed, guard, plan, null)).failed) continue;
+        result.failures += 1;
+        if (result.witness != null) continue;
+        const shrunk = (try shrinkPlan(scratch.allocator(), run_seed, guard, plan)).?; // It just failed.
+        result.shrink_runs = shrunk.probes;
+        result.witness = try witnessFor(allocator, run_seed, guard, plan.len, shrunk);
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // Trace diff
 // ---------------------------------------------------------------------------
 
@@ -703,4 +744,22 @@ test "prover: no leaks or corruption when any allocation fails" {
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, Pipeline.run, .{});
+}
+
+fn fuzzOnce(allocator: Allocator, fault: model.FaultKind) !void {
+    const result = try fuzz(allocator, fault, 42, .{}, 64);
+    defer allocator.free(result.witness.?.repro_json);
+    try std.testing.expectEqual(64, result.failures);
+    try std.testing.expectEqual(42, result.witness.?.seed);
+    try std.testing.expect(result.shrink_runs > 0);
+}
+
+test "fuzz counts all schedules and keeps the first witness" {
+    try fuzzOnce(std.testing.allocator, .agent_cycle);
+    const guarded = try fuzz(std.testing.allocator, .agent_cycle, 42, .stage2Hardened(), 64);
+    try std.testing.expectEqual(FuzzResult{ .schedules = 64, .failures = 0 }, guarded);
+}
+
+test "fuzz reports running out of memory instead of a smaller count" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, fuzzOnce, .{.redirect_new_origin});
 }

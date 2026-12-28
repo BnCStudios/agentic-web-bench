@@ -1,8 +1,12 @@
 //! Agentic Web Bench (AWB) UI expressed purely in Zig via `burin.ui`.
 //! Zero hand-written HTML or CSS files live in this repository; `src/gen_web.zig`
 //! emits `index.html` and `_burin/components.css` straight from this definition.
+//!
+//! `role-id`, `awb-action` and the other `awb-` attributes below are names that Burin lets an app
+//! choose. `src/gen_web.zig` turns them into the ids and actions that Burin's DOM host reads.
 
 const ui = @import("burin").ui;
+const fragments = @import("ui_fragments.zig");
 
 // Palette: warm paper, white cards, stone hairlines, one pine accent.
 // `src/gen_web.zig` publishes `palette` to the stylesheet for the parts drawn at run time, and
@@ -38,15 +42,10 @@ pub const palette = [_]struct { name: []const u8, rgba: u32 }{
     .{ .name = "fail-tint", .rgba = c_fail_bg },
 };
 
-const key_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "key" }};
-const key_save_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "key-save" }};
-const input_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "input" }};
-const send_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "send" }};
-const site_url_attrs = [_]ui.DataAttr{.{ .name = "role-id", .value = "site-url" }};
-const audit_btn_attrs = [_]ui.DataAttr{.{ .name = "role-id", .value = "audit-button" }};
-const save_btn_attrs = [_]ui.DataAttr{.{ .name = "role-id", .value = "save-button" }};
-const fuzz_btn_attrs = [_]ui.DataAttr{.{ .name = "role-id", .value = "fuzz-button" }};
-const guard_btn_attrs = [_]ui.DataAttr{.{ .name = "role-id", .value = "guard-button" }};
+/// A control that `src/oaw_contract.zig` hears from as `action` and addresses as `id`.
+fn control(comptime id: []const u8, comptime action: []const u8) []const ui.DataAttr {
+    return &.{ .{ .name = "role-id", .value = id }, .{ .name = "awb-action", .value = action } };
+}
 
 const router_options = [_]ui.Option{
     .{ .value = "otari", .label = "Otari", .selected = true },
@@ -70,16 +69,6 @@ const fault_options = [_]ui.Option{
     .{ .value = "mcp_unapproved_call", .label = "Unapproved MCP call (§3.1)" },
 };
 
-/// The engine indicator is plain text, not a pill.
-const engine_style: ui.Style = .{
-    .border_width = 0,
-    .foreground = c_muted,
-    .font_size = 13,
-    .weight = 400,
-    .padding = 0,
-    .radius = 0,
-};
-
 /// Outlined button: the filled variant is reserved for one action per form.
 const secondary_style: ui.Style = .{
     .background = c_surface,
@@ -92,32 +81,40 @@ const secondary_style: ui.Style = .{
 const stack_below = 720;
 
 // Burin refuses a password field in a GET form so a key can never reach a URL.
-// The bridge cancels every submit; no form on this page leaves the tab.
+// The DOM host cancels every submit, and the page's policy has `form-action 'none'`.
 const key_form = ui.Node{ .form = .{ .action = "/key", .method = .post, .children = &.{
     ui.arrange(.{ .tracks = &.{ .{ .weight = 2 }, .{ .weight = 3 } } }, .{ .row = &.{
-        .{ .select = .{ .id = 1, .name = "router", .label = "Router", .options = &router_options } },
-        .{ .input = .{ .id = 2, .name = "model", .label = "Model", .value = "alibaba/qwen3.8-flash" } },
+        .{ .select = .{ .id = 1, .name = "router", .label = "Router", .options = &router_options, .data_attrs = control("router", "router") } },
+        .{ .input = .{ .id = 2, .name = "model", .label = "Model", .value = "alibaba/qwen3.8-flash", .data_attrs = control("model", "model") } },
     } }),
     ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
-        .{ .input = .{ .id = 3, .name = "api_key", .label = "API key", .kind = .password, .data_attrs = &key_attrs } },
-        ui.styled(secondary_style, .{ .submit = .{ .id = 4, .label = "Use key", .name = "key_act", .value = "use", .validate = false, .data_attrs = &key_save_attrs } }),
+        .{ .input = .{ .id = 3, .name = "api_key", .label = "API key", .kind = .password, .data_attrs = control("api-key", "api-key") ++ &[_]ui.DataAttr{
+            .{ .name = "agent-check", .value = "key" },
+            .{ .name = "awb-placeholder", .value = "Needed for chat only" },
+        } } },
+        ui.styled(secondary_style, .{ .submit = .{ .id = 4, .label = "Use key", .name = "key_act", .value = "use", .validate = false, .data_attrs = control("key-save", "key-save") ++ &[_]ui.DataAttr{.{ .name = "agent-check", .value = "key-save" }} } }),
     } }),
     .{ .fragment = .{ .id = "awb-key-status", .children = &.{
         .{ .caption = "The key stays in this tab's memory and is sent only to the selected router." },
     } } },
 } } };
 
+const live = [_]ui.DataAttr{.{ .name = "awb-live", .value = "polite" }};
+
 const audit_form = ui.Node{ .form = .{ .action = "/audit", .method = .get, .children = &.{
     ui.arrange(.{ .collapse_below = stack_below, .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
-        .{ .input = .{ .id = 10, .name = "site_url", .label = "Site URL", .data_attrs = &site_url_attrs } },
-        .{ .submit = .{ .id = 11, .label = "Audit site", .name = "audit_act", .value = "run", .validate = false, .data_attrs = &audit_btn_attrs } },
+        .{ .input = .{ .id = 10, .name = "site_url", .label = "Site URL", .data_attrs = control("site-url", "site-url") ++ &[_]ui.DataAttr{
+            .{ .name = "awb-placeholder", .value = "https://your-site.example/" },
+            .{ .name = "awb-describedby", .value = "awb-url-status" },
+        } } },
+        .{ .submit = .{ .id = 11, .label = "Audit site", .name = "audit_act", .value = "run", .validate = false, .data_attrs = control("audit-button", "audit") } },
     } }),
-    .{ .fragment = .{ .id = "awb-url-status", .children = &.{} } },
+    .{ .fragment = .{ .id = "awb-url-status", .children = &.{}, .data_attrs = &live } },
 } } };
 
-/// `run` is what the bridge does on a click: a fault and its seed, or `peer-map`.
+/// `run` is what a click does: a fault and its seed, or `peer-map`.
 fn example(comptime id: u32, comptime label: []const u8, comptime run: []const u8) ui.Node {
-    return ui.styled(secondary_style, .{ .submit = .{ .id = id, .label = label, .name = "example", .value = run, .validate = false, .variant = .secondary, .data_attrs = &.{.{ .name = "awb-example", .value = run }} } });
+    return ui.styled(secondary_style, .{ .submit = .{ .id = id, .label = label, .name = "example", .value = run, .validate = false, .variant = .secondary, .data_attrs = &.{ .{ .name = "awb-example", .value = run }, .{ .name = "awb-action", .value = "example:" ++ run } } } });
 }
 
 const examples_form = ui.Node{ .form = .{ .action = "/example", .method = .get, .children = &.{
@@ -129,31 +126,25 @@ const examples_form = ui.Node{ .form = .{ .action = "/example", .method = .get, 
     } },
 } } };
 
-const action_snippet =
-    \\- uses: BnCStudios/agentic-web-bench@v0.1.1
-    \\  with:
-    \\    url: "https://your-site.example/"
-;
-
 const save_form = ui.Node{ .form = .{ .action = "/save", .method = .get, .children = &.{
-    ui.styled(secondary_style, .{ .submit = .{ .id = 12, .label = "Save report", .name = "save_act", .value = "save", .validate = false, .variant = .secondary, .data_attrs = &save_btn_attrs } }),
+    ui.styled(secondary_style, .{ .submit = .{ .id = 12, .label = "Save report", .name = "save_act", .value = "save", .validate = false, .variant = .secondary, .data_attrs = control("save-button", "save") } }),
 } } };
 
 const prover_form = ui.Node{ .form = .{ .action = "/fuzz", .method = .get, .children = &.{
     ui.arrange(.{ .collapse_below = stack_below, .tracks = &.{ .{ .weight = 1 }, .{ .fixed = 96 }, .{} } }, .{ .row = &.{
-        .{ .select = .{ .id = 20, .name = "fault", .label = "Fault", .options = &fault_options } },
-        .{ .input = .{ .id = 21, .name = "seed", .label = "Seed", .value = "1" } },
-        .{ .submit = .{ .id = 22, .label = "Run fault", .name = "fuzz_act", .value = "run", .validate = false, .data_attrs = &fuzz_btn_attrs } },
+        .{ .select = .{ .id = 20, .name = "fault", .label = "Fault", .options = &fault_options, .data_attrs = control("fault", "fault") } },
+        .{ .input = .{ .id = 21, .name = "seed", .label = "Seed", .value = "1", .data_attrs = control("seed", "seed") } },
+        .{ .submit = .{ .id = 22, .label = "Run fault", .name = "fuzz_act", .value = "run", .validate = false, .data_attrs = control("fuzz-button", "fuzz") } },
     } }),
 } } };
 
 const guard_form = ui.Node{ .form = .{ .action = "/guard", .method = .get, .children = &.{
-    ui.styled(secondary_style, .{ .submit = .{ .id = 23, .label = "Replay with guards", .name = "guard_act", .value = "apply", .validate = false, .variant = .secondary, .data_attrs = &guard_btn_attrs } }),
+    ui.styled(secondary_style, .{ .submit = .{ .id = 23, .label = "Replay with guards", .name = "guard_act", .value = "apply", .validate = false, .variant = .secondary, .data_attrs = control("guard-button", "guard") } }),
 } } };
 
 const chat_form = ui.Node{ .form = .{ .action = "/chat", .method = .post, .children = &.{
-    .{ .textarea = .{ .id = 30, .name = "message", .label = "Message", .placeholder = "Ask a question, or ask to save the audit report", .data_attrs = &input_attrs } },
-    ui.styled(secondary_style, .{ .submit = .{ .id = 31, .label = "Send", .name = "chat_act", .value = "send", .validate = false, .data_attrs = &send_attrs } }),
+    .{ .textarea = .{ .id = 30, .name = "message", .label = "Message", .placeholder = "Ask a question, or ask to save the audit report", .data_attrs = control("message", "message") ++ &[_]ui.DataAttr{.{ .name = "agent-check", .value = "input" }} } },
+    ui.styled(secondary_style, .{ .submit = .{ .id = 31, .label = "Send", .name = "chat_act", .value = "send", .validate = false, .data_attrs = control("send", "send") ++ &[_]ui.DataAttr{.{ .name = "agent-check", .value = "send" }} } }),
 } } };
 
 const control_style: ui.Style = .{
@@ -208,7 +199,7 @@ pub const app: ui.App = .{
         .children = &.{
             ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
                 .{ .title = "Agentic Web Bench" },
-                ui.styled(engine_style, .{ .badge = "Engine: loading" }),
+                .{ .fragment = .{ .id = "awb-engine", .children = &.{.{ .badge = "Engine: loading" }} } },
             } }),
             .{ .column = &.{
                 .{ .heading = "Audit an agentic website" },
@@ -230,27 +221,25 @@ pub const app: ui.App = .{
                 prover_form,
                 .{ .fragment = .{ .id = "awb-prover", .children = &.{.{ .status = "Loading awb.wasm" }} } },
                 ui.arrange(.{ .tracks = &.{ .{}, .{ .weight = 1 } } }, .{ .row = &.{
-                    guard_form,
+                    .{ .fragment = .{ .id = "awb-guard-action", .children = &.{guard_form} } },
                     .{ .fragment = .{ .id = "awb-guard-status", .children = &.{} } },
                 } }),
                 .{ .fragment = .{ .id = "awb-trace", .children = &.{} } },
             } },
-            .{ .disclosure = .{
-                .summary = "Peer map, policy check and GitHub Action",
-                .children = &.{
-                    ui.styled(.{ .gap = 12 }, .{ .column = &.{
-                        .{ .caption = "GitHub Action for your CI" },
-                        .{ .code = .{ .text = action_snippet, .label = "GitHub Action workflow step" } },
-                        .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading the peer map" }} } },
-                    } }),
-                },
-            } },
+            .{ .fragment = .{ .id = "awb-drawer", .children = &.{.{ .disclosure = .{
+                .summary = fragments.drawer_summary,
+                .children = &.{.{ .column = &.{
+                    .{ .caption = "GitHub Action for your CI" },
+                    .{ .code = .{ .text = fragments.action_snippet, .label = fragments.action_snippet_label } },
+                    .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading the peer map" }} } },
+                } }},
+            } }} } },
         },
     }},
     .panel = &.{
         .{ .title = "Chat" },
         key_form,
-        .{ .fragment = .{ .id = "awb-chat-log", .children = &.{} } },
+        .{ .fragment = .{ .id = "awb-chat-log", .children = &.{}, .data_attrs = &live } },
         chat_form,
         .{ .caption = "Messages exclude previous replies and audit findings." },
     },

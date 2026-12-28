@@ -81,7 +81,7 @@ The official guide lists spec rules that [Stage 1 does not check](https://github
 ## Limits
 
 - AWB reads code; it does not run your agents. A PASS means it found no problem, not that the runtime is proven safe.
-- Action code is read from `actions.module` in the manifest, or `bridge-actions.js`. Code elsewhere is not read.
+- Action code is read from `actions.module` in the manifest. When the manifest names no module, as for a site whose actions are WebAssembly, the checks that need code are INFO.
 - With `directory`, CORS and https are INFO, since only the real host can show them. Audit the live `url` after you deploy.
-- When Chrome is on the runner, `awb-cdp` also opens the page. It types a synthetic key into a field marked `data-agent-check="key"` and looks for leaks. If the page has both `#save-button` and `dialog#consent`, it clicks the button and declines. Checks that do not fit your page are INFO.
+- When Chrome is on the runner, `awb-cdp` also opens the page. It types a synthetic key into a field marked `data-agent-check="key"` and looks for leaks. If the page has both `[data-role-id="save-button"]` and `dialog#awb-consent`, it clicks the button and declines. Checks that do not fit your page are INFO.
 - It runs on Linux and macOS runners, x86_64 or arm64. The runner needs Python 3, which GitHub-hosted runners include.

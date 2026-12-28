@@ -69,6 +69,9 @@ pub const Finding = struct {
 /// Bundle of fetched site artifacts passed to the pure-Zig auditor.
 pub const SiteBundle = struct {
     site_url: []const u8,
+    /// False when the caller cannot know the address: files passed as text, or a page auditing
+    /// itself. S1 and S2 are then INFO.
+    address_known: bool = true,
     manifest_url: []const u8 = "",
     manifest_status: u16 = 0,
     manifest_cors: []const u8 = "",

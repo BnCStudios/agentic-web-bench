@@ -14,13 +14,24 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Writer = std.Io.Writer;
 
-pub const View = enum { audit, prover_summary, guard_status, trace, consent, chat, directory, peer_map };
+pub const View = enum { audit, prover_summary, guard_button, guard_status, trace, consent, chat, directory, peer_map };
 
 pub const Error = Writer.Error || error{InvalidInput};
 
 /// Shown in place of a fragment that could not be drawn. It has no buttons, so a consent
 /// request that fails to draw cannot be approved.
 pub const failure = "<div role=\"alert\">This part could not be drawn.</div>";
+
+/// The id of the page's one consent dialog. `openDialog` fills it.
+pub const consent_dialog = "awb-consent";
+
+pub const drawer_summary = "Peer map, policy check and GitHub Action";
+pub const action_snippet_label = "GitHub Action workflow step";
+pub const action_snippet =
+    \\- uses: BnCStudios/agentic-web-bench@v0.1.1
+    \\  with:
+    \\    url: "https://your-site.example/"
+;
 
 /// Parse `json` and return the fragment it asks for. The caller owns the result.
 pub fn renderJson(allocator: Allocator, json: []const u8) (Allocator.Error || error{InvalidInput})![]u8 {
@@ -43,6 +54,7 @@ fn render(arena: Allocator, w: *Writer, input: Value) Error!void {
     switch (view) {
         .audit => try audit(w, field(input, "report"), string(field(input, "here"))),
         .prover_summary => try proverSummary(w, field(input, "result")),
+        .guard_button => try guardButton(w, input),
         .guard_status => try guardStatus(w, input),
         .trace => try trace(w, input),
         .consent => try consent(arena, w, field(input, "request")),
@@ -255,6 +267,14 @@ fn proverSummary(w: *Writer, result: Value) Error!void {
     try w.writeAll("</span></div>");
 }
 
+fn guardButton(w: *Writer, input: Value) Error!void {
+    const ready = field(field(input, "result"), "witness") == .object;
+    try w.print("<button type=\"button\" id=\"guard-button\" class=\"awb-btn-secondary\" data-role-id=\"guard-button\" data-burin-action=\"guard\"{s}>{s}</button>", .{
+        if (ready) "" else " disabled",
+        if (ready and flag(field(input, "guarded"))) "Remove guards" else "Replay with guards",
+    });
+}
+
 /// Empty until a witness has been replayed with guards.
 fn guardStatus(w: *Writer, input: Value) Error!void {
     if (field(field(input, "result"), "witness") != .object or !flag(field(input, "guarded"))) return;
@@ -294,7 +314,15 @@ fn trace(w: *Writer, input: Value) Error!void {
     }
     try w.writeAll("<div class=\"awb-repro\"><details class=\"awb-details\"><summary>Reproduction data</summary>");
     try code(w, string(field(witness, "repro_json")));
-    try w.writeAll("</details><button type=\"button\" class=\"awb-btn-secondary\" data-awb-copy>Copy JSON</button></div></div>");
+    try w.writeAll("</details><section data-burin-region id=\"awb-copy\">");
+    try copyButton(w, "Copy JSON");
+    try w.writeAll("</section></div></div>");
+}
+
+pub fn copyButton(w: *Writer, label: []const u8) Writer.Error!void {
+    try w.writeAll("<button type=\"button\" id=\"copy-button\" class=\"awb-btn-secondary\" data-role-id=\"copy-button\" data-burin-action=\"copy\">");
+    try text(w, label);
+    try w.writeAll("</button>");
 }
 
 fn outcomeCell(w: *Writer, outcome: []const u8, detail: []const u8, changed: bool) Error!void {
@@ -320,10 +348,12 @@ fn outcomeCell(w: *Writer, outcome: []const u8, detail: []const u8, changed: boo
 // ---------------------------------------------------------------------------
 
 /// Contents of the consent dialog. Fails rather than ask about an unnamed action or destination.
+/// Both buttons carry `request_id`, so a click can answer only the opening it was drawn for.
 fn consent(arena: Allocator, w: *Writer, request: Value) Error!void {
     const action = string(field(request, "action_name"));
     const destination = string(field(request, "destination_origin"));
-    if (action.len == 0 or destination.len == 0) return error.InvalidInput;
+    const id = count(field(request, "request_id"));
+    if (action.len == 0 or destination.len == 0 or id <= 0) return error.InvalidInput;
     const args_json = string(field(request, "sanitized_args_json"));
     const args = std.json.parseFromSliceLeaky(Value, arena, args_json, .{}) catch .null;
     const saving = std.mem.eql(u8, action, "save_audit_report");
@@ -351,9 +381,9 @@ fn consent(arena: Allocator, w: *Writer, request: Value) Error!void {
     try text(w, action);
     try w.writeByte('\n');
     try text(w, if (args_json.len > 0) args_json else "{}");
-    try w.writeAll("</code></pre></details><div class=\"awb-actions\">" ++
-        "<button type=\"button\" class=\"awb-btn-secondary\" data-awb-consent=\"deny\">Deny</button>" ++
-        "<button type=\"button\" data-awb-consent=\"approve\">Approve once</button></div>");
+    try w.print("</code></pre></details><div class=\"awb-actions\">" ++
+        "<button type=\"button\" id=\"awb-consent-deny\" class=\"awb-btn-secondary\" data-awb-consent=\"deny\" data-burin-action=\"consent-deny:{d}\">Deny</button>" ++
+        "<button type=\"button\" id=\"awb-consent-approve\" data-awb-consent=\"approve\" data-burin-action=\"consent-approve:{d}\">Approve once</button></div>", .{ id, id });
 }
 
 fn entry(w: *Writer, name: []const u8, value: Value) Error!void {
@@ -375,7 +405,7 @@ fn directory(w: *Writer, snapshot: Value) Error!void {
     if (field(snapshot, "sites") != .array) return;
     const sites = items(field(snapshot, "sites"));
     const checked = string(field(snapshot, "generated_at"));
-    try w.print("<div class=\"awb-stack\"><label>Or pick a listed site<select data-awb-site><option value=\"\">{d} sites, checked ", .{sites.len});
+    try w.print("<div class=\"awb-stack\"><label>Or pick a listed site<select data-role-id=\"site-picker\" data-burin-action=\"pick-site\"><option value=\"\">{d} sites, checked ", .{sites.len});
     try text(w, if (checked.len >= 10) checked[0..10] else "earlier");
     try w.writeAll("</option>");
     for (sites) |site| {
@@ -393,6 +423,25 @@ fn directory(w: *Writer, snapshot: Value) Error!void {
         count(field(snapshot, "total_listed")), count(field(snapshot, "reachable")),
         count(field(snapshot, "stage1_pass")),  count(field(snapshot, "open_peer_policy")),
     });
+}
+
+/// One line of status text. Empty text draws nothing.
+pub fn note(w: *Writer, comptime tag: []const u8, comptime attrs: []const u8, message: []const u8) Writer.Error!void {
+    if (message.len == 0) return;
+    try w.writeAll("<" ++ tag ++ " " ++ attrs ++ ">");
+    try text(w, message);
+    try w.writeAll("</" ++ tag ++ ">");
+}
+
+/// The last card of the page, opened. `src/ui_app.zig` draws it closed. `peer_map` is the
+/// fragment that `View.peer_map` drew.
+pub fn openDrawer(w: *Writer, peer_map: []const u8) Writer.Error!void {
+    try w.writeAll("<details open><summary>" ++ drawer_summary ++ "</summary><div class=\"column\"><small>GitHub Action for your CI</small>" ++
+        "<pre data-burin-code tabindex=\"0\" role=\"region\" aria-label=\"" ++ action_snippet_label ++ "\"><code>");
+    try text(w, action_snippet);
+    try w.writeAll("</code></pre><section data-burin-region id=\"awb-peer-map\">");
+    try w.writeAll(peer_map);
+    try w.writeAll("</section></div></details>");
 }
 
 /// The peer map as an image, where the SVG cannot run scripts, and the policy verdict.
@@ -495,6 +544,8 @@ test "prover fragments show the witness, the diff and the guard result" {
     try expectParts("{\"view\":\"trace\",\"guarded\":false" ++ held ++ "}", &.{"Not replayed yet"}, &.{"halted"});
     try expectParts("{\"view\":\"guard_status\",\"guarded\":true" ++ held ++ "}", &.{"no longer breaks"}, &.{});
     try expectRender("", "{\"view\":\"guard_status\",\"guarded\":false" ++ held ++ "}");
+    try expectParts("{\"view\":\"guard_button\",\"guarded\":true" ++ held ++ "}", &.{">Remove guards<"}, &.{"disabled"});
+    try expectParts("{\"view\":\"guard_button\",\"guarded\":true,\"result\":{\"witness\":null}}", &.{" disabled>Replay with guards<"}, &.{});
     const broken = "{\"view\":\"guard_status\",\"guarded\":true," ++ result ++ ",\"diff\":";
     try expectParts(broken ++ "{\"after_broken\":\"agent_cycle\"," ++ rows ++ "}}", &.{"did not stop"}, &.{});
     // The diff engine answers a failed replay with no rows. That must not read as a pass.
@@ -511,24 +562,25 @@ test "prover fragments without a witness" {
 
 test "consent names the action, the destination and the exact arguments" {
     try expectParts(
-        \\{"view":"consent","request":{"action_name":"save_audit_report","destination_origin":"This device","purpose":"Write a file.",
+        \\{"view":"consent","request":{"request_id":7,"action_name":"save_audit_report","destination_origin":"This device","purpose":"Write a file.",
         \\"sanitized_args_json":"{\"file\":\"r.md\",\"site\":\"<s>\"}"}}
     , &.{
         "Save audit report?",                                    "<dt>File</dt><dd>r.md</dd><dt>Site</dt><dd>&lt;s&gt;</dd><dt>Destination</dt><dd>This device</dd>",
-        "save_audit_report\n{&quot;file&quot;:&quot;r.md&quot;", "data-awb-consent=\"deny\">Deny",
-        "data-awb-consent=\"approve\">Approve once",
+        "save_audit_report\n{&quot;file&quot;:&quot;r.md&quot;", "data-burin-action=\"consent-deny:7\">Deny",
+        "data-burin-action=\"consent-approve:7\">Approve once",
     }, &.{ "Approvals", "<s>" });
     try expectParts(
-        \\{"view":"consent","request":{"action_name":"audit_site_manifest","destination_origin":"https://b.example","purpose":"Read.",
+        \\{"view":"consent","request":{"request_id":8,"action_name":"audit_site_manifest","destination_origin":"https://b.example","purpose":"Read.",
         \\"sanitized_args_json":"{\"network_url\":\"https://b.example/n\"}","origin_requests_used":1,"origin_requests_cap":4}}
     , &.{ "Contact this site?", "<dt>Address</dt><dd>https://b.example/n</dd>", "1 of 4 used for this site" }, &.{"File"});
 }
 
-test "consent without a destination or an action is refused" {
+test "consent without a destination, an action or a request id is refused" {
     for ([_][]const u8{
         "{\"view\":\"consent\"}",
-        "{\"view\":\"consent\",\"request\":{\"action_name\":\"x\"}}",
-        "{\"view\":\"consent\",\"request\":{\"destination_origin\":\"https://b.example\"}}",
+        "{\"view\":\"consent\",\"request\":{\"request_id\":1,\"action_name\":\"x\"}}",
+        "{\"view\":\"consent\",\"request\":{\"request_id\":1,\"destination_origin\":\"https://b.example\"}}",
+        "{\"view\":\"consent\",\"request\":{\"action_name\":\"x\",\"destination_origin\":\"https://b.example\"}}",
         "{\"view\":\"nope\"}",
         "[]",
         "{",
@@ -556,6 +608,6 @@ fn renderOnce(gpa: Allocator, json: []const u8) !void {
 
 test "out of memory is reported, not hidden" {
     try testing.checkAllAllocationFailures(testing.allocator, renderOnce, .{
-        \\{"view":"consent","request":{"action_name":"a","destination_origin":"d","sanitized_args_json":"{}"}}
+        \\{"view":"consent","request":{"request_id":1,"action_name":"a","destination_origin":"d","sanitized_args_json":"{}"}}
     });
 }

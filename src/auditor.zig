@@ -998,6 +998,11 @@ const Audit = struct {
     // --- S1, S2 --------------------------------------------------------------
 
     fn checkSite(a: *Audit) !void {
+        if (!a.b.address_known) {
+            const fix = "Audit the published address to check it.";
+            try a.add("S1", .info, "The audit does not know the site's address, so it was not checked.", "", fix);
+            return a.add("S2", .info, "The audit does not know whether the site uses https.", "", fix);
+        }
         a.site = Url.parse(a.b.site_url);
         const site = a.site orelse {
             return a.add("S1", .fail, "The site URL is not an absolute http(s) URL.", a.b.site_url, "Give the full URL of the folder that serves agent-manifest.json.");
@@ -3079,4 +3084,15 @@ test "running out of memory at any point frees everything" {
             allocator.free(try auditReportToJson(allocator, &r));
         }
     }.run, .{});
+}
+
+test "an unknown address is INFO, not a pass or a failure" {
+    var b = goodBundle();
+    b.site_url = "";
+    b.address_known = false;
+    var report = try auditSite(testing.allocator, b);
+    defer report.deinit(testing.allocator);
+    try testing.expectEqual(.info, report.worst("S1").?.severity);
+    try testing.expectEqual(.info, report.worst("S2").?.severity);
+    try testing.expectEqual(0, report.summary.fail_count);
 }
