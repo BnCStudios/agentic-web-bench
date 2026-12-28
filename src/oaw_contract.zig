@@ -19,6 +19,7 @@
 const std = @import("std");
 const web = @import("burin").web_app;
 const model = @import("model.zig");
+const prover = @import("prover.zig");
 const site_actions = @import("site_actions.zig");
 const topology = @import("topology.zig");
 const ui = @import("ui_fragments.zig");
@@ -91,6 +92,8 @@ pub const Buffers = struct {
     fuzz: [64 * 1024]u8,
     diff: [64 * 1024]u8,
     peer_map: [512 * 1024]u8,
+    dir_svg: [256 * 1024]u8,
+    site_svg: [256 * 1024]u8,
     policy: [16 * 1024]u8,
     manifest: [64 * 1024]u8,
     instructions: [16 * 1024]u8,
@@ -153,6 +156,7 @@ const Task = union(enum) {
     dialog,
     download: Format,
     copy,
+    copy_ci,
 };
 
 const Request = struct { id: u32, task: Task };
@@ -239,12 +243,25 @@ pub const App = struct {
     audit: Audit = .{},
     is_guarded: bool = false,
     models_in_flight: bool = false,
+    active_tab: ui.Tab = .audit,
+    map_scope: ui.MapScope = .site,
+    back_code: Field(32) = .{},
+    audited_url: Field(web.max_url_len) = .{},
+    target_site_origin: Field(256) = .{},
+    target_partner_origin: Field(256) = .{},
+    target_router_origin: Field(256) = .{},
+    target_front_agent: Field(128) = .{},
+    target_specialist_agent: Field(128) = .{},
+    dir_summary: Field(256) = .{},
+    site_summary: Field(256) = .{},
     chat_count: u32 = 0,
 
     report: Slot,
     fuzz: Slot,
     diff: Slot,
     peer_map: Slot,
+    dir_svg: Slot,
+    site_svg: Slot,
     policy: Slot,
     manifest: Slot,
     instructions: Slot,
@@ -259,6 +276,8 @@ pub const App = struct {
             .fuzz = .{ .buf = &buffers.fuzz },
             .diff = .{ .buf = &buffers.diff },
             .peer_map = .{ .buf = &buffers.peer_map },
+            .dir_svg = .{ .buf = &buffers.dir_svg },
+            .site_svg = .{ .buf = &buffers.site_svg },
             .policy = .{ .buf = &buffers.policy },
             .manifest = .{ .buf = &buffers.manifest },
             .instructions = .{ .buf = &buffers.instructions },
@@ -278,7 +297,8 @@ pub const App = struct {
         try app.setValue("fault", app.fault.label());
         try app.setValue("seed", "1");
         for ([_][]const u8{ "api-key", "site-url", "message" }) |id| try app.setValue(id, "");
-        try app.region("awb-engine", "<span class=\"badge\">Engine: WASM</span>");
+        try app.showHeaderLinks("", "Copy", false);
+        try app.showTabs(.audit);
         // The page's own audit uses the same storage as an audit of another site.
         try app.setDisabled("audit-button", true);
         try app.request(.locate, .{ .op = .http_fetch, .value = max_file_bytes, .target = published_url ++ "links.json" });
@@ -362,11 +382,15 @@ pub const App = struct {
                 try app.region("awb-copy", out.written());
                 try app.focus("copy-button");
             },
+            .copy_ci => {
+                try app.showHeaderLinks(app.audited_url.trimmed(), if (outcome == .ok) "Copied" else "Copy failed", true);
+                try app.focus("copy-ci-button");
+            },
         }
     }
 
     fn click(app: *App, trusted: bool, action: []const u8) !void {
-        const Click = enum { @"load-models", @"key-save", audit, save, fuzz, guard, copy, send };
+        const Click = enum { @"load-models", @"key-save", audit, save, fuzz, guard, copy, @"copy-ci", send };
         if (std.meta.stringToEnum(Click, action)) |known| return switch (known) {
             .@"load-models" => app.loadModels(),
             .@"key-save" => app.useKey(),
@@ -375,8 +399,37 @@ pub const App = struct {
             .fuzz => app.runFault(app.fault, app.seedValue(), false),
             .guard => app.toggleGuards(),
             .copy => app.copyWitness(),
+            .@"copy-ci" => app.copyCi(),
             .send => app.sendChat(),
         };
+        if (cut(action, "tab:")) |name| {
+            const tab = std.meta.stringToEnum(ui.Tab, name) orelse return;
+            app.active_tab = tab;
+            try app.showTabs(tab);
+            return app.focus(switch (tab) {
+                .audit => "tab-audit",
+                .prover => "tab-prover",
+                .map => "tab-map",
+            });
+        }
+        if (cut(action, "map-scope:")) |name| {
+            app.map_scope = std.meta.stringToEnum(ui.MapScope, name) orelse return;
+            return app.renderPeerMap();
+        }
+        if (cut(action, "prove:")) |spec| {
+            const colon = std.mem.findScalar(u8, spec, ':') orelse return;
+            const fault = site_actions.faultNamed(spec[0..colon]) orelse return;
+            app.fault = fault;
+            app.seed.set("42");
+            app.back_code.set(spec[colon + 1 ..]);
+            try app.setValue("fault", fault.label());
+            try app.setValue("seed", "42");
+            app.active_tab = .prover;
+            try app.showTabs(.prover);
+            try app.showProverContext();
+            try app.runFault(fault, 42, false);
+            return app.focus("tab-prover");
+        }
         if (cut(action, "example:")) |run| return app.runExample(run);
         if (cut(action, "consent-deny:")) |id| return app.answerDialog(id, .denied);
         if (cut(action, "consent-approve:")) |id| return app.answerDialog(id, if (trusted) .approved else .untrusted);
@@ -566,9 +619,129 @@ pub const App = struct {
     fn showAudit(app: *App, from: model.SiteBundle) !void {
         app.report.len = 0;
         try app.report.set(try site_actions.auditJson(app.temp(), from));
+        app.extractTargetContext(from);
+        try app.updateSitePeerMap(from);
+        const ci_url = if (std.mem.eql(u8, from.site_url, app.here)) "" else from.site_url;
+        app.audited_url.set(ci_url);
+        app.back_code.set("");
+        try app.showHeaderLinks(ci_url, "Copy", false);
+        try app.showProverContext();
+        try app.renderPeerMap();
         app.scratch.reset();
         const here = if (app.here.len > 0) app.here else "This site";
         try app.region("awb-audit", try app.draw(try app.fmt("{{\"view\":\"audit\",\"here\":\"{s}\",\"report\":{s}}}", .{ here, app.report.get() })));
+    }
+
+    fn showTabs(app: *App, active: ui.Tab) !void {
+        var out: Writer.Allocating = .init(app.temp());
+        ui.tabs(&out.writer, active) catch return error.OutOfMemory;
+        try app.region("awb-tabs", out.written());
+    }
+
+    fn showHeaderLinks(app: *App, site_url: []const u8, copy_label: []const u8, open: bool) !void {
+        var out: Writer.Allocating = .init(app.temp());
+        ui.headerLinks(&out.writer, site_url, copy_label, open) catch return error.OutOfMemory;
+        try app.region("awb-header-links", out.written());
+    }
+
+    fn copyCi(app: *App) !void {
+        var out: Writer.Allocating = .init(app.temp());
+        ui.ciYaml(&out.writer, app.audited_url.trimmed()) catch return error.OutOfMemory;
+        try app.request(.copy_ci, .{ .op = .clipboard_write, .body = out.written() });
+    }
+
+    fn targetContext(app: *const App) prover.TargetContext {
+        return .{
+            .site_origin = if (app.target_site_origin.len > 0) app.target_site_origin.trimmed() else "https://site.example",
+            .partner_origin = if (app.target_partner_origin.len > 0) app.target_partner_origin.trimmed() else "https://partner.example",
+            .router_origin = if (app.target_router_origin.len > 0) app.target_router_origin.trimmed() else "https://router.example",
+            .front_agent = if (app.target_front_agent.len > 0) app.target_front_agent.trimmed() else "front_auditor",
+            .specialist_agent = if (app.target_specialist_agent.len > 0) app.target_specialist_agent.trimmed() else "remediation_prover",
+        };
+    }
+
+    fn showProverContext(app: *App) !void {
+        var out: Writer.Allocating = .init(app.temp());
+        const site = if (app.audited_url.len > 0) app.audited_url.trimmed() else app.target_site_origin.trimmed();
+        ui.proverContext(&out.writer, site, app.target_front_agent.trimmed(), app.target_partner_origin.trimmed(), app.back_code.trimmed()) catch return error.OutOfMemory;
+        try app.region("awb-prover-context", out.written());
+    }
+
+    fn extractTargetContext(app: *App, from: model.SiteBundle) void {
+        app.target_site_origin.set(if (vault_mod.extractOrigin(from.site_url)) |o| o else "");
+        app.target_partner_origin.set("");
+        app.target_router_origin.set("");
+        app.target_front_agent.set("");
+        app.target_specialist_agent.set("");
+
+        const manifest: Value = std.json.parseFromSliceLeaky(Value, app.temp(), from.manifest_json, .{}) catch .null;
+        if (manifest == .object) {
+            const router_url = str(get(manifest, "llm_router"), "base_url");
+            if (vault_mod.extractOrigin(router_url)) |o| app.target_router_origin.set(o);
+            for (items(get(manifest, "allowed_peers"))) |peer| {
+                if (peer == .string and !std.mem.eql(u8, peer.string, "*")) {
+                    if (vault_mod.extractOrigin(peer.string)) |o| {
+                        app.target_partner_origin.set(o);
+                        break;
+                    }
+                }
+            }
+            const nets = items(get(manifest, "networks"));
+            if (nets.len > 0) app.target_front_agent.set(str(nets[0], "front_man"));
+        }
+
+        const network: Value = std.json.parseFromSliceLeaky(Value, app.temp(), from.network_json, .{}) catch .null;
+        if (network == .object) {
+            const front = str(network, "front_agent");
+            if (front.len > 0) app.target_front_agent.set(front);
+            for (items(get(network, "tools"))) |tool| {
+                const tname = str(tool, "name");
+                if (tname.len > 0 and !std.mem.eql(u8, tname, app.target_front_agent.trimmed())) {
+                    app.target_specialist_agent.set(tname);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn updateSitePeerMap(app: *App, from: model.SiteBundle) !void {
+        app.site_svg.len = 0;
+        const crawled = [_]topology.CrawledSite{.{
+            .site_url = if (from.site_url.len > 0) from.site_url else "https://site.example/",
+            .manifest_json = from.manifest_json,
+            .links_json = from.links_json,
+            .network_json = from.network_json,
+        }};
+        const report = topology.analyzeTopology(app.temp(), &crawled) catch {
+            app.site_summary.set("Could not build peer map for this site.");
+            return;
+        };
+        if (report.edges.len == 0) {
+            if (report.sites.len > 0 and report.sites[0].open_peer_policy) {
+                app.site_summary.set("Open peer policy (*): this site accepts calls from any origin.");
+            } else {
+                app.site_summary.set("No peers declared — this site is isolated (0 outbound links, 0 allowed peers).");
+            }
+            return;
+        }
+        const svg = try topology.renderTopologySvg(app.temp(), &report);
+        app.site_svg.set(svg) catch {};
+        app.site_summary.set(try app.fmt("{d} site{s} and {d} declared peer edge{s} for {s}.", .{
+            report.sites.len,
+            if (report.sites.len == 1) "" else "s",
+            report.edges.len,
+            if (report.edges.len == 1) "" else "s",
+            if (from.site_url.len > 0) from.site_url else "this site",
+        }));
+    }
+
+    fn renderPeerMap(app: *App) !void {
+        const svg = if (app.map_scope == .site) app.site_svg.get() else app.dir_svg.get();
+        const summary = if (app.map_scope == .site) app.site_summary.trimmed() else app.dir_summary.trimmed();
+        var out: Writer.Allocating = .init(app.temp());
+        ui.peerMapPanel(&out.writer, app.map_scope, svg, summary) catch return error.OutOfMemory;
+        try app.peer_map.set(out.written());
+        try app.region("awb-peer-map", app.peer_map.get());
     }
 
     // ---- boot ----
@@ -607,7 +780,6 @@ pub const App = struct {
             topology_input: []const topology.CrawledSite = &.{},
         };
         const found: ?Snapshot = std.json.parseFromSliceLeaky(Snapshot, app.temp(), snapshot_json, .{ .ignore_unknown_fields = true }) catch null;
-        var svg: []const u8 = "";
         if (found) |s| {
             const shown = .{
                 .generated_at = s.generated_at,
@@ -620,13 +792,20 @@ pub const App = struct {
             try app.region("awb-presets", try app.draw(try app.json(.{ .view = "directory", .snapshot = shown })));
             if (s.topology_input.len > 0) {
                 const report = try topology.analyzeTopology(app.temp(), s.topology_input[0..@min(12, s.topology_input.len)]);
-                svg = try topology.renderTopologySvg(app.temp(), &report);
+                app.dir_svg.set(try topology.renderTopologySvg(app.temp(), &report)) catch {};
             }
-        } else try app.region("awb-presets", "");
-
-        const verdict: Value = std.json.parseFromSliceLeaky(Value, app.temp(), app.policy.get(), .{}) catch .null;
-        try app.peer_map.set(try app.draw(try app.json(.{ .view = "peer_map", .svg = svg, .policy = verdict })));
-        try app.region("awb-peer-map", app.peer_map.get());
+            app.dir_summary.set(try app.fmt("Directory snapshot ({s}): {d} listed, {d} reachable, {d} Stage 1 pass, {d} open peer policy. Graph shows a 12-site sample.", .{
+                if (s.generated_at.len >= 10) s.generated_at[0..10] else "recent",
+                s.total_listed,
+                s.reachable,
+                s.stage1_pass,
+                s.open_peer_policy,
+            }));
+        } else {
+            try app.region("awb-presets", "");
+            app.dir_summary.set("Directory snapshot unavailable.");
+        }
+        try app.renderPeerMap();
     }
 
     // ---- audit of a site ----
@@ -757,6 +936,7 @@ pub const App = struct {
     fn finishAudit(app: *App) !void {
         app.scratch.reset();
         try app.showAudit(app.bundle(app.audit.site_url, app.audit.is_cross_origin));
+        try app.runFault(app.fault, app.seedValue(), false);
         try app.stopAudit(app.audit.note, app.audit.note.len > 0);
     }
 
@@ -951,11 +1131,12 @@ pub const App = struct {
     fn runFault(app: *App, fault: model.FaultKind, seed: u64, guarded: bool) !void {
         app.fuzz.len = 0;
         app.diff.len = 0;
-        const result = try site_actions.fuzzJson(app.temp(), fault, seed, .{});
+        const ctx = app.targetContext();
+        const result = try site_actions.fuzzJsonWithContext(app.temp(), fault, seed, .{}, ctx);
         const witness = get(std.json.parseFromSliceLeaky(Value, app.temp(), result, .{}) catch return error.OutOfMemory, "witness");
         const witness_seed = std.fmt.parseInt(u64, str(witness, "seed"), 10) catch null;
         try app.fuzz.set(result);
-        try app.diff.set(if (witness_seed) |s| try site_actions.diffJson(app.temp(), fault, s, .stage2Hardened()) else "null");
+        try app.diff.set(if (witness_seed) |s| try site_actions.diffJsonWithContext(app.temp(), fault, s, .stage2Hardened(), ctx) else "null");
         app.is_guarded = guarded;
         try app.showFuzz();
     }
@@ -983,19 +1164,15 @@ pub const App = struct {
     }
 
     fn runExample(app: *App, example: []const u8) !void {
-        if (std.mem.eql(u8, example, "peer-map")) {
-            var out: Writer.Allocating = .init(app.temp());
-            ui.openDrawer(&out.writer, app.peer_map.get()) catch return error.OutOfMemory;
-            try app.region("awb-drawer", out.written());
-            return app.focus("#awb-drawer summary");
-        }
         const colon = std.mem.findScalar(u8, example, ':') orelse return;
         const fault = site_actions.faultNamed(example[0..colon]) orelse return;
         app.fault = fault;
         app.seed.set(example[colon + 1 ..]);
+        app.back_code.set("");
         try app.setValue("fault", fault.label());
         try app.setValue("seed", example[colon + 1 ..]);
-        try app.runFault(fault, app.seedValue(), true);
+        try app.showProverContext();
+        try app.runFault(fault, app.seedValue(), false);
         try app.focus("guard-button");
     }
 
@@ -1476,12 +1653,13 @@ test "boot audits this site, runs the first fault and draws the directory" {
     const h = try Harness.create();
     defer h.destroy();
     try h.boot();
-    try expectHas(try h.lastPatch("awb-engine"), "Engine: WASM");
+    try expectHas(try h.lastPatch("awb-header-links"), "CI setup");
+    try expectHas(try h.lastPatch("awb-tabs"), "id=\"tab-audit\" data-burin-action=\"tab:audit\" aria-current=\"true\"");
     try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
     try expectHas(try h.lastPatch("awb-audit"), "This site. Reads published files only");
     try expectHas(try h.lastPatch("awb-prover"), "64 of 64 schedules");
     try expectHas(try h.lastPatch("awb-presets"), "<option value=\"https://a.example/\">A (3 pass, 0 fail)");
-    try expectHas(try h.lastPatch("awb-peer-map"), "Policy check:");
+    try expectHas(try h.lastPatch("awb-peer-map"), "This site");
     try testing.expectEqualStrings("audit-button", (try h.last(.set_disabled)).target);
     try testing.expectEqual(0, (try h.last(.set_disabled)).value);
     try testing.expectEqual(0, h.crossOriginCount());
@@ -1681,22 +1859,29 @@ test "a tool call only asks, and several wait for each other" {
     try testing.expectEqual(1, h.countOf(.file_download));
 }
 
-test "examples, guards and copying" {
+test "examples, tabs, prove link, guards and copying" {
     const h = try Harness.create();
     defer h.destroy();
     try h.boot();
-    try h.click(true, "example:agent_cycle:42", .{});
+    try h.click(true, "prove:agent_cycle:B6-CYCLE", .{});
+    try expectHas(try h.lastPatch("awb-tabs"), "id=\"tab-prover\" data-burin-action=\"tab:prover\" aria-current=\"true\"");
+    try expectHas(try h.lastPatch("awb-prover-context"), "Back to B6-CYCLE");
     try expectHas(try h.lastPatch("awb-prover"), "16 steps reduced to 3");
-    try expectHas(try h.lastPatch("awb-guard-status"), "no longer breaks");
-    try h.click(true, "guard", .{});
     try testing.expectEqualStrings("", try h.lastPatch("awb-guard-status"));
+    try h.click(true, "guard", .{});
+    try expectHas(try h.lastPatch("awb-guard-status"), "no longer breaks");
     try h.click(true, "copy", .{});
     const copied = try h.last(.clipboard_write);
-    try expectHas(copied.body, "delegate:front_auditor");
+    try expectHas(copied.body, "delegate:front");
     try h.done(copied.request_id, .failed, 0, "");
     try expectHas(try h.lastPatch("awb-copy"), "Copy failed");
-    try h.click(true, "example:peer-map", .{});
-    try expectHas(try h.lastPatch("awb-drawer"), "<details open>");
+    try h.click(true, "copy-ci", .{});
+    const ci_copied = try h.last(.clipboard_write);
+    try expectHas(ci_copied.body, "BnCStudios/agentic-web-bench@v0.1.1");
+    try h.done(ci_copied.request_id, .ok, 0, "");
+    try expectHas(try h.lastPatch("awb-header-links"), ">Copied</button>");
+    try h.click(true, "map-scope:directory", .{});
+    try expectHas(try h.lastPatch("awb-peer-map"), "Directory snapshot (2026-12-27)");
 }
 
 test "running out of memory ends the audit with a message" {

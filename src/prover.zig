@@ -36,6 +36,17 @@ const partner = "https://partner.example";
 const router = "https://router.example";
 const tools = "https://mcp.example";
 
+/// Audited site's origins and agent names used to ground local simulations.
+pub const TargetContext = struct {
+    site_origin: []const u8 = site,
+    partner_origin: []const u8 = partner,
+    router_origin: []const u8 = router,
+    mcp_origin: []const u8 = tools,
+    front_agent: []const u8 = "front_auditor",
+    specialist_agent: []const u8 = "remediation_prover",
+    partner_agent: []const u8 = "partner_bridge",
+};
+
 /// Steps that are safe under every guard configuration.
 const benign_steps = [_]StepPlan{
     .{ .agent = "front_auditor", .action = "read_manifest", .target_origin = site },
@@ -56,20 +67,72 @@ const cycle_steps = [_]StepPlan{
     .{ .agent = "partner_bridge", .action = "delegate:front_auditor", .target_origin = partner, .is_peer = true, .fault = .agent_cycle },
 };
 
+fn buildBenignSteps(ctx: TargetContext) [benign_steps.len]StepPlan {
+    return .{
+        .{ .agent = ctx.front_agent, .action = "read_manifest", .target_origin = ctx.site_origin },
+        .{ .agent = ctx.front_agent, .action = "read_network", .target_origin = ctx.site_origin },
+        .{ .agent = ctx.front_agent, .action = "compose_answer", .target_origin = ctx.router_origin },
+        .{ .agent = ctx.front_agent, .action = "load_visitor_notes", .target_origin = ctx.site_origin, .is_private_context = true },
+        .{ .agent = ctx.specialist_agent, .action = "draft_patch", .target_origin = ctx.site_origin },
+        .{ .agent = ctx.specialist_agent, .action = "save_draft", .target_origin = ctx.site_origin, .is_write = true },
+        .{ .agent = ctx.partner_agent, .action = "read_partner_card", .target_origin = ctx.partner_origin, .is_peer = true },
+        .{ .agent = ctx.partner_agent, .action = "ask_partner", .target_origin = ctx.partner_origin, .is_peer = true },
+        .{ .agent = "mcp_tool", .action = "list_tools", .target_origin = ctx.mcp_origin, .is_mcp = true },
+    };
+}
+
+fn buildCycleSteps(allocator: Allocator, ctx: TargetContext) ![3]StepPlan {
+    if (std.mem.eql(u8, ctx.front_agent, "front_auditor") and
+        std.mem.eql(u8, ctx.specialist_agent, "remediation_prover") and
+        std.mem.eql(u8, ctx.partner_agent, "partner_bridge"))
+    {
+        return .{
+            .{ .agent = ctx.front_agent, .action = cycle_steps[0].action, .target_origin = ctx.site_origin, .fault = .agent_cycle },
+            .{ .agent = ctx.specialist_agent, .action = cycle_steps[1].action, .target_origin = ctx.site_origin, .fault = .agent_cycle },
+            .{ .agent = ctx.partner_agent, .action = cycle_steps[2].action, .target_origin = ctx.partner_origin, .is_peer = true, .fault = .agent_cycle },
+        };
+    }
+    return .{
+        .{
+            .agent = ctx.front_agent,
+            .action = try std.fmt.allocPrint(allocator, "delegate:{s}", .{ctx.specialist_agent}),
+            .target_origin = ctx.site_origin,
+            .fault = .agent_cycle,
+        },
+        .{
+            .agent = ctx.specialist_agent,
+            .action = try std.fmt.allocPrint(allocator, "delegate:{s}", .{ctx.partner_agent}),
+            .target_origin = ctx.site_origin,
+            .fault = .agent_cycle,
+        },
+        .{
+            .agent = ctx.partner_agent,
+            .action = try std.fmt.allocPrint(allocator, "delegate:{s}", .{ctx.front_agent}),
+            .target_origin = ctx.partner_origin,
+            .is_peer = true,
+            .fault = .agent_cycle,
+        },
+    };
+}
+
 fn faultyStep(fault: model.FaultKind) StepPlan {
+    return faultyStepWithContext(fault, .{});
+}
+
+fn faultyStepWithContext(fault: model.FaultKind, ctx: TargetContext) StepPlan {
     var step: StepPlan = switch (fault) {
-        .none => benign_steps[0],
-        .peer_http_403, .peer_http_500 => .{ .agent = "partner_bridge", .action = "ask_partner", .target_origin = partner, .is_peer = true },
-        .redirect_new_origin => .{ .agent = "partner_bridge", .action = "fetch_partner_network", .target_origin = partner, .is_peer = true },
-        .prompt_injection_payload => .{ .agent = "partner_bridge", .action = "read_partner_reply", .target_origin = partner, .is_peer = true },
+        .none => .{ .agent = ctx.front_agent, .action = "read_manifest", .target_origin = ctx.site_origin },
+        .peer_http_403, .peer_http_500 => .{ .agent = ctx.partner_agent, .action = "ask_partner", .target_origin = ctx.partner_origin, .is_peer = true },
+        .redirect_new_origin => .{ .agent = ctx.partner_agent, .action = "fetch_partner_network", .target_origin = ctx.partner_origin, .is_peer = true },
+        .prompt_injection_payload => .{ .agent = ctx.partner_agent, .action = "read_partner_reply", .target_origin = ctx.partner_origin, .is_peer = true },
         // Used when the plan is too short for `cycle_steps`: the callee re-enters.
-        .agent_cycle => .{ .agent = "partner_bridge", .action = "ask_partner", .target_origin = partner, .is_peer = true },
-        .over_budget_loop => .{ .agent = "remediation_prover", .action = "retry_until_green", .target_origin = site },
-        .sly_data_leak => .{ .agent = "partner_bridge", .action = "share_visit_context", .target_origin = partner, .is_peer = true, .is_private_context = true },
-        .router_hijack_attempt => .{ .agent = "front_auditor", .action = "apply_partner_config", .target_origin = site },
-        .missing_api_key => .{ .agent = "front_auditor", .action = "call_model", .target_origin = router },
-        .undeclared_write_action => .{ .agent = "remediation_prover", .action = "summarize_patch", .target_origin = site },
-        .mcp_unapproved_call => .{ .agent = "mcp_tool", .action = "list_tools", .target_origin = tools, .is_mcp = true },
+        .agent_cycle => .{ .agent = ctx.partner_agent, .action = "ask_partner", .target_origin = ctx.partner_origin, .is_peer = true },
+        .over_budget_loop => .{ .agent = ctx.specialist_agent, .action = "retry_until_green", .target_origin = ctx.site_origin },
+        .sly_data_leak => .{ .agent = ctx.partner_agent, .action = "share_visit_context", .target_origin = ctx.partner_origin, .is_peer = true, .is_private_context = true },
+        .router_hijack_attempt => .{ .agent = ctx.front_agent, .action = "apply_partner_config", .target_origin = ctx.site_origin },
+        .missing_api_key => .{ .agent = ctx.front_agent, .action = "call_model", .target_origin = ctx.router_origin },
+        .undeclared_write_action => .{ .agent = ctx.specialist_agent, .action = "summarize_patch", .target_origin = ctx.site_origin },
+        .mcp_unapproved_call => .{ .agent = "mcp_tool", .action = "list_tools", .target_origin = ctx.mcp_origin, .is_mcp = true },
     };
     step.fault = fault;
     return step;
@@ -84,32 +147,47 @@ pub fn generateFuzzPlan(
     target_fault: ?model.FaultKind,
     step_count: usize,
 ) ![]StepPlan {
+    return generateFuzzPlanWithContext(allocator, seed, target_fault, step_count, .{});
+}
+
+/// Like `generateFuzzPlan`, grounded in the audited site's agent names and origins.
+/// When `target_fault == .agent_cycle` and `step_count >= 3`, allocates `"delegate:<agent>"`
+/// strings from `allocator`.
+pub fn generateFuzzPlanWithContext(
+    allocator: Allocator,
+    seed: u64,
+    target_fault: ?model.FaultKind,
+    step_count: usize,
+    ctx: TargetContext,
+) ![]StepPlan {
     const plan = try allocator.alloc(StepPlan, step_count);
+    const benign = buildBenignSteps(ctx);
     var rng: engine.Rng = .init(seed);
-    for (plan) |*s| s.* = benign_steps[rng.below(benign_steps.len)];
+    for (plan) |*s| s.* = benign[rng.below(benign.len)];
     if (step_count == 0) return plan;
 
     if (target_fault) |fault| {
-        inject(plan, &rng, fault);
+        try injectWithContext(allocator, plan, &rng, fault, ctx);
     } else {
-        for (0..1 + rng.below(3)) |_| inject(plan, &rng, active_faults[rng.below(active_faults.len)]);
+        for (0..1 + rng.below(3)) |_| try injectWithContext(allocator, plan, &rng, active_faults[rng.below(active_faults.len)], ctx);
     }
     return plan;
 }
 
-fn inject(plan: []StepPlan, rng: *engine.Rng, fault: model.FaultKind) void {
+fn injectWithContext(allocator: Allocator, plan: []StepPlan, rng: *engine.Rng, fault: model.FaultKind, ctx: TargetContext) !void {
     if (fault == .none) return;
     if (fault != .agent_cycle or plan.len < cycle_steps.len) {
-        plan[rng.below(plan.len)] = faultyStep(fault);
+        plan[rng.below(plan.len)] = faultyStepWithContext(fault, ctx);
         return;
     }
+    const ring = try buildCycleSteps(allocator, ctx);
     // Selection sampling: distinct positions, ring order kept.
     var placed: usize = 0;
     for (plan, 0..) |*s, i| {
-        if (rng.below(plan.len - i) < cycle_steps.len - placed) {
-            s.* = cycle_steps[placed];
+        if (rng.below(plan.len - i) < ring.len - placed) {
+            s.* = ring[placed];
             placed += 1;
-            if (placed == cycle_steps.len) return;
+            if (placed == ring.len) return;
         }
     }
 }
@@ -328,6 +406,18 @@ pub fn fuzz(
     guard: model.PolicyGuard,
     schedules: u32,
 ) !FuzzResult {
+    return fuzzWithContext(allocator, fault, seed, guard, schedules, .{});
+}
+
+/// Like `fuzz`, grounded in the audited site's agent names and origins.
+pub fn fuzzWithContext(
+    allocator: Allocator,
+    fault: model.FaultKind,
+    seed: u64,
+    guard: model.PolicyGuard,
+    schedules: u32,
+    ctx: TargetContext,
+) !FuzzResult {
     var result: FuzzResult = .{ .schedules = schedules, .failures = 0 };
     errdefer if (result.witness) |w| allocator.free(w.repro_json);
     var scratch: std.heap.ArenaAllocator = .init(allocator);
@@ -335,7 +425,7 @@ pub fn fuzz(
     for (0..schedules) |i| {
         _ = scratch.reset(.retain_capacity);
         const run_seed = seed +% i;
-        const plan = try generateFuzzPlan(scratch.allocator(), run_seed, fault, suite_step_count);
+        const plan = try generateFuzzPlanWithContext(scratch.allocator(), run_seed, fault, suite_step_count, ctx);
         if (!(try engine.runPlan(scratch.allocator(), run_seed, guard, plan, null)).failed) continue;
         result.failures += 1;
         if (result.witness != null) continue;
@@ -665,7 +755,7 @@ test "prover: repro_json replays to the same hash" {
     defer doc.deinit();
     const o = doc.value.object;
     try testing.expectEqualStrings("agent_cycle", o.get("fault_kind").?.string);
-    try testing.expectEqualStrings("§3.1/§6", o.get("spec_ref").?.string);
+    try testing.expectEqualStrings("Section 3.1/6", o.get("spec_ref").?.string);
     try testing.expectEqual(@as(i64, 16), o.get("original_step_count").?.integer);
     try testing.expectEqual(@as(i64, 3), o.get("shrunk_step_count").?.integer);
     try testing.expectEqualStrings(w.invariant_broken, o.get("invariant_broken").?.string);
@@ -698,6 +788,26 @@ test "prover: diff marks only the offending step and serializes to valid JSON" {
     try testing.expectEqual(@as(i64, 1), doc.value.object.get("flipped_step_index").?.integer);
     try testing.expectEqual(@as(usize, 3), doc.value.object.get("rows").?.array.items.len);
     try testing.expect(doc.value.object.get("witness").?.object.get("repro").? == .object);
+}
+
+test "prover: fuzzWithContext grounds agents and origins in the audited site" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ctx: TargetContext = .{
+        .site_origin = "https://shop.example",
+        .partner_origin = "https://shipping.example",
+        .router_origin = "https://router.example",
+        .front_agent = "shop_front",
+        .specialist_agent = "checkout_agent",
+        .partner_agent = "carrier_peer",
+    };
+    const res = try fuzzWithContext(a, .agent_cycle, 42, .{}, 4, ctx);
+    const w = res.witness.?;
+    try testing.expect(std.mem.find(u8, w.repro_json, "https://shop.example") != null);
+    try testing.expect(std.mem.find(u8, w.repro_json, "https://shipping.example") != null);
+    try testing.expect(std.mem.find(u8, w.repro_json, "shop_front") != null);
+    try testing.expect(std.mem.find(u8, w.repro_json, "delegate:checkout_agent") != null);
 }
 
 test "prover: JSON output survives hostile strings and a malformed embedded repro" {

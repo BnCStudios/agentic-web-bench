@@ -48,7 +48,15 @@ const FindingView = struct {
     evidence: []const u8,
     remediation: []const u8,
     patch_id: []const u8,
+    fault: []const u8,
 };
+
+fn faultForCode(code: []const u8) []const u8 {
+    for (auditor.checks) |c| {
+        if (std.mem.eql(u8, c.code, code)) return if (c.fault == .none) "" else c.fault.label();
+    }
+    return "";
+}
 
 fn findingViews(a: Allocator, findings: []const model.Finding) ![]FindingView {
     const views = try a.alloc(FindingView, findings.len);
@@ -60,6 +68,7 @@ fn findingViews(a: Allocator, findings: []const model.Finding) ![]FindingView {
         .evidence = f.evidence,
         .remediation = f.remediation,
         .patch_id = f.patch_id,
+        .fault = faultForCode(f.code),
     };
     return views;
 }
@@ -101,7 +110,12 @@ fn markdownText(w: *Writer, s: []const u8) !void {
 
 /// Run every schedule for one fault, shrink the first failure and serialize as `awb.fuzz/1`.
 pub fn fuzzJson(a: Allocator, fault: model.FaultKind, seed: u64, guard: model.PolicyGuard) ![]u8 {
-    const result = try prover.fuzz(a, fault, seed, guard, schedule_count);
+    return fuzzJsonWithContext(a, fault, seed, guard, .{});
+}
+
+/// Like `fuzzJson`, grounded in the audited site's agent names and origins.
+pub fn fuzzJsonWithContext(a: Allocator, fault: model.FaultKind, seed: u64, guard: model.PolicyGuard, ctx: prover.TargetContext) ![]u8 {
+    const result = try prover.fuzzWithContext(a, fault, seed, guard, schedule_count, ctx);
     const Witness = struct {
         /// Text, because JavaScript rounds integers above 2^53.
         seed: []const u8,
@@ -153,7 +167,11 @@ const Diff = struct {
 /// Replay one witness without guards and with `after`. `seed` is the witness's own seed. There
 /// are no rows when that seed does not fail without guards.
 fn traceDiff(a: Allocator, fault: model.FaultKind, seed: u64, after: model.PolicyGuard) !Diff {
-    const plan = try prover.generateFuzzPlan(a, seed, fault, prover.suite_step_count);
+    return traceDiffWithContext(a, fault, seed, after, .{});
+}
+
+fn traceDiffWithContext(a: Allocator, fault: model.FaultKind, seed: u64, after: model.PolicyGuard, ctx: prover.TargetContext) !Diff {
+    const plan = try prover.generateFuzzPlanWithContext(a, seed, fault, prover.suite_step_count, ctx);
     const shrunk = try prover.shrinkPlan(a, seed, .{}, plan) orelse return .{};
     const before_run = try engine.runPlan(a, seed, .{}, shrunk.steps, null);
     const after_run = try engine.runPlan(a, seed, after, shrunk.steps, null);
@@ -177,7 +195,12 @@ fn traceDiff(a: Allocator, fault: model.FaultKind, seed: u64, after: model.Polic
 
 /// `traceDiff` as `awb.diff/1`.
 pub fn diffJson(a: Allocator, fault: model.FaultKind, seed: u64, after: model.PolicyGuard) ![]u8 {
-    const diff = try traceDiff(a, fault, seed, after);
+    return diffJsonWithContext(a, fault, seed, after, .{});
+}
+
+/// Like `diffJson`, grounded in the audited site's agent names and origins.
+pub fn diffJsonWithContext(a: Allocator, fault: model.FaultKind, seed: u64, after: model.PolicyGuard, ctx: prover.TargetContext) ![]u8 {
+    const diff = try traceDiffWithContext(a, fault, seed, after, ctx);
     return Stringify.valueAlloc(a, .{
         .schema = "awb.diff/1",
         .before_broken = diff.before_broken,

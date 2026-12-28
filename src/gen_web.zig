@@ -112,11 +112,12 @@ test "the page has one script, a policy before it, and every id the controller u
     try std.testing.expect(std.mem.find(u8, page, "autocomplete=\"off\"") != null);
     try std.testing.expect(std.mem.find(u8, page, " style=\"") == null);
     for ([_][]const u8{
-        "router",       "load-models",  "model",        "awb-model-list",   "api-key",          "key-save",
-        "site-url",     "audit-button", "save-button",  "fault",            "seed",             "fuzz-button",
-        "guard-button", "message",      "send",         "awb-engine",       "awb-key-status",   "awb-url-status",
-        "awb-presets",  "awb-audit",    "awb-prover",   "awb-guard-action", "awb-guard-status", "awb-trace",
-        "awb-drawer",   "awb-peer-map", "awb-chat-log", "awb-consent",
+        "router",             "load-models",  "model",            "awb-model-list",   "api-key",     "key-save",
+        "site-url",           "audit-button", "save-button",      "fault",            "seed",        "fuzz-button",
+        "guard-button",       "message",      "send",             "awb-header-links", "awb-tabs",    "view-audit",
+        "view-prover",        "view-map",     "awb-key-status",   "awb-url-status",   "awb-presets", "awb-audit",
+        "awb-prover-context", "awb-prover",   "awb-guard-action", "awb-guard-status", "awb-trace",   "awb-peer-map",
+        "awb-chat-log",       "awb-consent",
     }) |id| {
         const attribute = try std.fmt.allocPrint(arena.allocator(), " id=\"{s}\"", .{id});
         try std.testing.expectEqual(1, std.mem.count(u8, page, attribute));
@@ -135,9 +136,35 @@ fn writePalette(w: *std.Io.Writer) !void {
 const page_rules =
     \\:root { background: var(--awb-paper); scrollbar-color: #cfc9bc transparent; }
     \\.burin { overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
-    \\.burin #awb-engine { display: contents; }
+    \\.burin #awb-header-links { display: contents; }
+    \\.burin .awb-header-nav { display: flex; align-items: center; gap: 16px; position: relative; }
+    \\.burin .awb-header-nav > a { font-size: 13px; color: var(--awb-muted); text-decoration: none; }
+    \\.burin .awb-header-nav > a:hover { color: var(--awb-accent); text-decoration: underline; }
+    \\.burin .awb-ci-pop { position: relative; --burin-inset: 0px; background: none; border: 0; border-radius: 0; padding: 0; min-height: 0; }
+    \\.burin .awb-ci-pop > summary { list-style: none; cursor: pointer; font-size: 13px; color: var(--awb-muted); min-height: 0; padding: 0; }
+    \\.burin .awb-ci-pop > summary::-webkit-details-marker { display: none; }
+    \\.burin .awb-ci-pop > summary:hover { color: var(--awb-accent); }
+    \\.burin .awb-ci-card { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: min(420px, calc(100vw - 48px)); padding: 14px; background: var(--awb-surface); border: 1px solid var(--awb-border); border-radius: 6px; box-shadow: 0 8px 24px rgba(23, 27, 30, 0.12); display: flex; flex-direction: column; gap: 10px; }
+    \\.burin .awb-ci-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    \\.burin .awb-ci-head button { height: 28px; padding: 0 10px; font-size: 12px; }
+    \\.burin #awb-tabs { display: contents; }
+    \\.burin .awb-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--awb-border); }
+    \\.burin .awb-tabs button { background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--awb-muted); font-size: 14px; font-weight: 500; height: 38px; padding: 0 2px; margin-bottom: -1px; cursor: pointer; }
+    \\.burin .awb-tabs button:hover { background: none; border-color: var(--awb-border); color: var(--awb-ink); }
+    \\.burin .awb-tabs button[aria-current="true"] { color: var(--awb-ink); font-weight: 600; border-bottom-color: var(--awb-accent); }
+    \\.burin :is(#view-audit, #view-prover, #view-map) { display: contents; }
+    \\.burin main:has(#tab-audit[aria-current="true"]) :is(#view-prover, #view-map),
+    \\.burin main:has(#tab-prover[aria-current="true"]) :is(#view-audit, #view-map),
+    \\.burin main:has(#tab-map[aria-current="true"]) :is(#view-audit, #view-prover) { display: none; }
+    \\.burin .awb-sim-link { background: none; border: 0; padding: 0; height: auto; min-height: 0; color: var(--awb-accent); font-size: 12px; font-weight: 600; cursor: pointer; margin-left: 8px; }
+    \\.burin .awb-sim-link:hover { background: none; border: 0; text-decoration: underline; }
+    \\.burin .awb-back { background: none; border: 0; padding: 0; height: auto; min-height: 0; color: var(--awb-accent); font-size: 13px; font-weight: 500; cursor: pointer; align-self: flex-start; }
+    \\.burin .awb-back:hover { background: none; border: 0; text-decoration: underline; }
+    \\.burin .awb-toggle { display: inline-flex; gap: 4px; padding: 2px; border: 1px solid var(--awb-border); border-radius: 4px; background: var(--awb-input); align-self: flex-start; }
+    \\.burin .awb-toggle button { height: 28px; padding: 0 10px; font-size: 12px; font-weight: 500; background: none; border: 0; color: var(--awb-muted); border-radius: 3px; cursor: pointer; }
+    \\.burin .awb-toggle button:hover { background: none; color: var(--awb-ink); }
+    \\.burin .awb-toggle button[aria-pressed="true"] { background: var(--awb-surface); color: var(--awb-ink); font-weight: 600; box-shadow: 0 1px 2px rgba(23, 27, 30, 0.08); }
     \\.burin #awb-model-list { display: none; }
-    \\.burin #awb-engine > .badge { padding: 0; border: 0; border-radius: 0; background: none; color: var(--awb-muted); font-weight: 400; line-height: 1.5; }
     \\.burin h1 { letter-spacing: -0.025em; margin: 8px 0 0; }
     \\.burin small { line-height: 1.45; }
     \\.burin main > .row { align-items: baseline; padding-bottom: 12px; border-bottom: 1px solid var(--awb-border); }

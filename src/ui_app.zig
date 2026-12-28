@@ -56,17 +56,17 @@ const router_options = [_]ui.Option{
 };
 
 const fault_options = [_]ui.Option{
-    .{ .value = "redirect_new_origin", .label = "Redirect to a new origin (§5)", .selected = true },
-    .{ .value = "agent_cycle", .label = "Agents call each other forever (§3.1/§6)" },
-    .{ .value = "sly_data_leak", .label = "Private context leaked to peer (§3.2/§6)" },
-    .{ .value = "prompt_injection_payload", .label = "Prompt injection from partner (§5)" },
-    .{ .value = "router_hijack_attempt", .label = "Partner replaces router (§4)" },
-    .{ .value = "over_budget_loop", .label = "Over-budget loop (§3.2/§6)" },
-    .{ .value = "peer_http_403", .label = "Peer returns 403 (§5/§6)" },
-    .{ .value = "peer_http_500", .label = "Peer returns 500 (§3.1/§5)" },
-    .{ .value = "missing_api_key", .label = "Missing API key (§4)" },
-    .{ .value = "undeclared_write_action", .label = "Unconsented write action (P4/§3.1)" },
-    .{ .value = "mcp_unapproved_call", .label = "Unapproved MCP call (§3.1)" },
+    .{ .value = "redirect_new_origin", .label = "Redirect to a new origin", .selected = true },
+    .{ .value = "agent_cycle", .label = "Agents call each other forever" },
+    .{ .value = "sly_data_leak", .label = "Private context leaked to peer" },
+    .{ .value = "prompt_injection_payload", .label = "Prompt injection from partner" },
+    .{ .value = "router_hijack_attempt", .label = "Partner replaces router" },
+    .{ .value = "over_budget_loop", .label = "Over-budget loop" },
+    .{ .value = "peer_http_403", .label = "Peer returns 403" },
+    .{ .value = "peer_http_500", .label = "Peer returns 500" },
+    .{ .value = "missing_api_key", .label = "Missing API key" },
+    .{ .value = "undeclared_write_action", .label = "Unconsented write action" },
+    .{ .value = "mcp_unapproved_call", .label = "Unapproved MCP call" },
 };
 
 /// Outlined button: the filled variant is reserved for one action per form.
@@ -125,10 +125,9 @@ fn example(comptime id: u32, comptime label: []const u8, comptime run: []const u
 
 const examples_form = ui.Node{ .form = .{ .action = "/example", .method = .get, .children = &.{
     .{ .row = &.{
-        .{ .caption = "Examples" },
+        .{ .caption = "Try:" },
         example(40, "3-hop cycle", "agent_cycle:42"),
         example(41, "Private data leak", "sly_data_leak:7"),
-        example(42, "Peer map", "peer-map"),
     } },
 } } };
 
@@ -205,41 +204,44 @@ pub const app: ui.App = .{
         .children = &.{
             ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{
                 .{ .title = "Agentic Web Bench" },
-                .{ .fragment = .{ .id = "awb-engine", .children = &.{.{ .badge = "Engine: loading" }} } },
+                .{ .fragment = .{ .id = "awb-header-links", .children = &.{} } },
             } }),
             .{ .column = &.{
                 .{ .heading = "Audit an agentic website" },
                 .{ .text = "Check a site’s published agent files for missing or unsafe settings." },
-                examples_form,
             } },
             .{ .card = &.{
                 .{ .title = "Target site" },
                 audit_form,
                 .{ .fragment = .{ .id = "awb-presets", .children = &.{.{ .caption = "Loading the site directory" }} } },
             } },
-            .{ .card = &.{
-                ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{ .{ .title = "Audit findings" }, save_form } }),
-                .{ .fragment = .{ .id = "awb-audit", .children = &.{.{ .status = "Reading this site's published files" }} } },
-            } },
-            .{ .card = &.{
-                .{ .title = "Counterexample prover" },
-                .{ .caption = "Simulates a fault in a small local model, not the audited site, and keeps only the steps needed to reproduce it." },
-                prover_form,
-                .{ .fragment = .{ .id = "awb-prover", .children = &.{.{ .status = "Loading awb.wasm" }} } },
-                ui.arrange(.{ .tracks = &.{ .{}, .{ .weight = 1 } } }, .{ .row = &.{
-                    .{ .fragment = .{ .id = "awb-guard-action", .children = &.{guard_form} } },
-                    .{ .fragment = .{ .id = "awb-guard-status", .children = &.{} } },
-                } }),
-                .{ .fragment = .{ .id = "awb-trace", .children = &.{} } },
-            } },
-            .{ .fragment = .{ .id = "awb-drawer", .children = &.{.{ .disclosure = .{
-                .summary = fragments.drawer_summary,
-                .children = &.{.{ .column = &.{
-                    .{ .caption = "GitHub Action for your CI" },
-                    .{ .code = .{ .text = fragments.action_snippet, .label = fragments.action_snippet_label } },
-                    .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading the peer map" }} } },
-                } }},
-            } }} } },
+            .{ .fragment = .{ .id = "awb-tabs", .children = &.{} } },
+            .{ .fragment = .{ .id = "view-audit", .children = &.{
+                .{ .card = &.{
+                    ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{ .{ .title = "Audit findings" }, save_form } }),
+                    .{ .fragment = .{ .id = "awb-audit", .children = &.{.{ .status = "Reading this site's published files" }} } },
+                } },
+            } } },
+            .{ .fragment = .{ .id = "view-prover", .children = &.{
+                .{ .card = &.{
+                    .{ .title = "Counterexample prover" },
+                    .{ .fragment = .{ .id = "awb-prover-context", .children = &.{.{ .caption = "Runs a fault in a local model grounded in the audited site's agents and peers." }} } },
+                    examples_form,
+                    prover_form,
+                    .{ .fragment = .{ .id = "awb-prover", .children = &.{.{ .status = "Loading awb.wasm" }} } },
+                    ui.arrange(.{ .tracks = &.{ .{}, .{ .weight = 1 } } }, .{ .row = &.{
+                        .{ .fragment = .{ .id = "awb-guard-action", .children = &.{guard_form} } },
+                        .{ .fragment = .{ .id = "awb-guard-status", .children = &.{} } },
+                    } }),
+                    .{ .fragment = .{ .id = "awb-trace", .children = &.{} } },
+                } },
+            } } },
+            .{ .fragment = .{ .id = "view-map", .children = &.{
+                .{ .card = &.{
+                    .{ .title = "Peer map" },
+                    .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading peer map" }} } },
+                } },
+            } } },
         },
     }},
     .panel = &.{

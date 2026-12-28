@@ -1436,7 +1436,7 @@ const Audit = struct {
         if (count == 0) {
             if (a.nodes.items.len > 0) try a.add("N5", .fail, "The network lists tools but no agent.", a.nodes.items[0].name, "Add an agent with instructions that calls the tools.");
         } else if (count == 1) {
-            try a.add("N5", .info, "The network has one agent. Stage 1 accepts that; §6 demonstrates two.", "1 agent", "Split a specialist agent out of the front agent.");
+            try a.add("N5", .info, "The network has one agent. Stage 1 accepts that; Section 6 demonstrates two.", "1 agent", "Split a specialist agent out of the front agent.");
         } else {
             try a.pass("N5", "The network has at least two uniquely named agents.", try a.fmt("{d} agents", .{count}));
         }

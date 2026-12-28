@@ -745,9 +745,9 @@ pub const Report = struct {
 
 const js_engine =
     \\(() => {
-    \\  const node = document.querySelector(".badge");
+    \\  const node = document.querySelector("#awb-audit .awb-counts");
     \\  const text = (node?.textContent ?? "").trim();
-    \\  return { ok: text.includes("Engine: WASM"), detail: node ? `.badge reads "${text.slice(0, 120)}"` : ".badge is missing" };
+    \\  return { ok: !!node, detail: node ? `audit counts rendered: "${text.slice(0, 120)}"` : "#awb-audit .awb-counts is missing" };
     \\})()
 ;
 

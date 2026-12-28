@@ -46,11 +46,11 @@ pub const CheckGroup = enum(u8) {
             .stage1_links => "Stage 1 (L1)",
             .stage1_network => "Stage 1 (N1-N12)",
             .stage1_secrets => "Stage 1 (F1)",
-            .blindspot_s3_1 => "Stage 2 Blind Spot (§3.1)",
-            .blindspot_s3_2 => "Stage 2 Blind Spot (§3.2)",
-            .blindspot_s4 => "Stage 2 Blind Spot (§4)",
-            .blindspot_s5 => "Stage 2 Blind Spot (§5)",
-            .blindspot_s6 => "Stage 2 Blind Spot (§6)",
+            .blindspot_s3_1 => "Stage 2 Blind Spot (Section 3.1)",
+            .blindspot_s3_2 => "Stage 2 Blind Spot (Section 3.2)",
+            .blindspot_s4 => "Stage 2 Blind Spot (Section 4)",
+            .blindspot_s5 => "Stage 2 Blind Spot (Section 5)",
+            .blindspot_s6 => "Stage 2 Blind Spot (Section 6)",
         };
     }
 };
@@ -147,17 +147,17 @@ pub const FaultKind = enum(u8) {
     pub fn specRef(self: FaultKind) []const u8 {
         return switch (self) {
             .none => "-",
-            .peer_http_403 => "§5/§6",
-            .peer_http_500 => "§3.1/§5",
-            .redirect_new_origin => "§5",
-            .prompt_injection_payload => "§5",
-            .agent_cycle => "§3.1/§6",
-            .over_budget_loop => "§3.2/§6",
-            .sly_data_leak => "§3.2/§6",
-            .router_hijack_attempt => "§4",
-            .missing_api_key => "§4",
-            .undeclared_write_action => "P4/§3.1",
-            .mcp_unapproved_call => "§3.1",
+            .peer_http_403 => "Section 5/6",
+            .peer_http_500 => "Section 3.1/5",
+            .redirect_new_origin => "Section 5",
+            .prompt_injection_payload => "Section 5",
+            .agent_cycle => "Section 3.1/6",
+            .over_budget_loop => "Section 3.2/6",
+            .sly_data_leak => "Section 3.2/6",
+            .router_hijack_attempt => "Section 4",
+            .missing_api_key => "Section 4",
+            .undeclared_write_action => "P4/Section 3.1",
+            .mcp_unapproved_call => "Section 3.1",
         };
     }
 };

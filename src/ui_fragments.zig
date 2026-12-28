@@ -14,6 +14,9 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const Writer = std.Io.Writer;
 
+pub const Tab = enum { audit, prover, map };
+pub const MapScope = enum { site, directory };
+
 pub const View = enum { audit, prover_summary, guard_button, guard_status, trace, consent, chat, directory, peer_map };
 
 pub const Error = Writer.Error || error{InvalidInput};
@@ -176,11 +179,11 @@ const Section = enum {
     fn label(s: Section) []const u8 {
         return switch (s) {
             .stage1 => "Stage 1 file checks",
-            .s3_1 => "§3.1 Runtime behavior",
-            .s3_2 => "§3.2 Partner loading",
-            .s4 => "§4 Router and key",
-            .s5 => "§5 Untrusted input",
-            .s6 => "§6 Interoperability",
+            .s3_1 => "Runtime behavior",
+            .s3_2 => "Partner loading",
+            .s4 => "Router and key",
+            .s5 => "Untrusted input",
+            .s6 => "Interoperability",
             .other => "Other checks",
         };
     }
@@ -226,10 +229,18 @@ fn auditSection(w: *Writer, section: Section, findings: []const Value) Error!voi
     for (findings) |f| if (Section.of(f) == section) {
         const s: Severity = .of(f);
         const name = string(field(f, "code"));
+        const fault = string(field(f, "fault"));
         try w.print("<div class=\"awb-finding\"><span class=\"awb-mono awb-{s}\">{s}</span><span class=\"awb-mono awb-muted\">", .{ s.lower(), @tagName(s) });
         try text(w, if (name.len > 0) name else "check");
         try w.writeAll("</span><div><p>");
         try text(w, string(field(f, "summary")));
+        if (s != .PASS and fault.len > 0 and name.len > 0) {
+            try w.writeAll(" <button type=\"button\" class=\"awb-sim-link\" data-burin-action=\"prove:");
+            try text(w, fault);
+            try w.writeByte(':');
+            try text(w, name);
+            try w.writeAll("\">Simulate</button>");
+        }
         try w.writeAll("</p>");
         if (s.open()) {
             try w.writeAll("<small>");
@@ -444,38 +455,88 @@ pub fn modelList(w: *Writer, models: []const []const u8) Writer.Error!void {
     try w.writeAll("</datalist>");
 }
 
-/// The last card of the page, opened. `src/ui_app.zig` draws it closed. `peer_map` is the
-/// fragment that `View.peer_map` drew.
-pub fn openDrawer(w: *Writer, peer_map: []const u8) Writer.Error!void {
-    try w.writeAll("<details open><summary>" ++ drawer_summary ++ "</summary><div class=\"column\"><small>GitHub Action for your CI</small>" ++
-        "<pre data-burin-code tabindex=\"0\" role=\"region\" aria-label=\"" ++ action_snippet_label ++ "\"><code>");
-    try text(w, action_snippet);
-    try w.writeAll("</code></pre><section data-burin-region id=\"awb-peer-map\">");
-    try w.writeAll(peer_map);
-    try w.writeAll("</section></div></details>");
+/// The middle-column tab strip directly below the Target site card.
+pub fn tabs(w: *Writer, active: Tab) Writer.Error!void {
+    try w.writeAll("<nav class=\"awb-tabs\" aria-label=\"Audit views\">");
+    inline for (.{
+        .{ Tab.audit, "tab-audit", "tab:audit", "Audit findings" },
+        .{ Tab.prover, "tab-prover", "tab:prover", "Fault prover" },
+        .{ Tab.map, "tab-map", "tab:map", "Peer map" },
+    }) |t| {
+        const current = active == t[0];
+        try w.print("<button type=\"button\" id=\"{s}\" data-burin-action=\"{s}\"{s}>{s}</button>", .{
+            t[1],
+            t[2],
+            if (current) " aria-current=\"true\"" else "",
+            t[3],
+        });
+    }
+    try w.writeAll("</nav>");
 }
 
-/// The peer map as an image, where the SVG cannot run scripts, and the policy verdict.
-fn peerMap(w: *Writer, svg: []const u8, policy: Value) Error!void {
+/// The GitHub Action step for `site_url`, falling back to a placeholder when empty.
+pub fn ciYaml(w: *Writer, site_url: []const u8) Writer.Error!void {
+    try w.writeAll("- uses: BnCStudios/agentic-web-bench@v0.1.1\n  with:\n    url: \"");
+    try text(w, if (site_url.len > 0) site_url else "https://your-site.example/");
+    try w.writeByte('"');
+}
+
+/// Header right-hand links: CI setup popover (with Copy button) and GitHub link.
+pub fn headerLinks(w: *Writer, site_url: []const u8, copy_label: []const u8, open: bool) Writer.Error!void {
+    try w.print("<div class=\"awb-header-nav\"><details class=\"awb-ci-pop\"{s}><summary>CI setup</summary><div class=\"awb-ci-card\">" ++
+        "<div class=\"awb-ci-head\"><span class=\"awb-muted\">GitHub Action workflow step</span>" ++
+        "<button type=\"button\" id=\"copy-ci-button\" class=\"awb-btn-secondary\" data-burin-action=\"copy-ci\">", .{if (open) " open" else ""});
+    try text(w, copy_label);
+    try w.writeAll("</button></div><pre data-burin-code tabindex=\"0\"><code>");
+    try ciYaml(w, site_url);
+    try w.writeAll("</code></pre></div></details>" ++
+        "<a href=\"https://github.com/BnCStudios/agentic-web-bench\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></div>");
+}
+
+/// Context line inside the Fault prover tab naming the audited site, agent, and partner.
+pub fn proverContext(w: *Writer, site_url: []const u8, front_agent: []const u8, partner_origin: []const u8, back_code: []const u8) Writer.Error!void {
+    try w.writeAll("<div class=\"awb-stack\">");
+    if (back_code.len > 0) {
+        try w.writeAll("<button type=\"button\" class=\"awb-back\" data-burin-action=\"tab:audit\">&larr; Back to ");
+        try text(w, back_code);
+        try w.writeAll("</button>");
+    }
+    try w.writeAll("<span class=\"awb-muted\">Local simulation using ");
+    try text(w, if (front_agent.len > 0) front_agent else "front_auditor");
+    if (site_url.len > 0) {
+        try w.writeAll(" from ");
+        try text(w, site_url);
+    }
+    if (partner_origin.len > 0) {
+        try w.writeAll(" and peer ");
+        try text(w, partner_origin);
+    }
+    try w.writeAll(". Does not contact the live site.</span></div>");
+}
+
+/// The peer map view with a toggle between the audited site and the directory snapshot.
+fn peerMap(w: *Writer, svg: []const u8, scope_val: Value) Error!void {
+    _ = scope_val;
     try w.writeAll("<div class=\"awb-stack\">");
     if (svg.len > 0) {
-        try w.writeAll("<img class=\"awb-map\" alt=\"Map of which listed sites can call each other\" src=\"data:image/svg+xml;base64,");
+        try w.writeAll("<img class=\"awb-map\" alt=\"Map of peer declarations\" src=\"data:image/svg+xml;base64,");
         try w.printBase64(svg);
         try w.writeAll("\">");
     }
-    if (policy == .object) {
-        const passed = flag(field(policy, "passed"));
-        const verdicts = items(field(policy, "verdicts"));
-        try w.print("<span role=\"status\" class=\"awb-{s}\">Policy check: {s}, {d} rules", .{
-            if (passed) "pass" else "fail", if (passed) "PASS" else "FAIL", verdicts.len,
-        });
-        var failed: usize = 0;
-        for (verdicts) |v| if (!flag(field(v, "passed"))) {
-            try w.writeAll(if (failed == 0) " (failed: " else ", ");
-            try text(w, string(field(v, "rule")));
-            failed += 1;
-        };
-        try w.print("{s}, fuel {d} of 1024</span>", .{ if (failed > 0) ")" else "", count(field(policy, "fuel_used")) });
+    try w.writeAll("</div>");
+}
+
+pub fn peerMapPanel(w: *Writer, scope: MapScope, svg: []const u8, summary: []const u8) Writer.Error!void {
+    try w.writeAll("<div class=\"awb-stack\"><div class=\"awb-toggle\" role=\"group\" aria-label=\"Peer map scope\">");
+    try w.print("<button type=\"button\" data-burin-action=\"map-scope:site\" aria-pressed=\"{s}\">This site</button>", .{if (scope == .site) "true" else "false"});
+    try w.print("<button type=\"button\" data-burin-action=\"map-scope:directory\" aria-pressed=\"{s}\">Directory snapshot</button>", .{if (scope == .directory) "true" else "false"});
+    try w.writeAll("</div><span class=\"awb-muted\">");
+    try text(w, summary);
+    try w.writeAll("</span>");
+    if (svg.len > 0) {
+        try w.writeAll("<img class=\"awb-map\" alt=\"Map of peer declarations\" src=\"data:image/svg+xml;base64,");
+        try w.printBase64(svg);
+        try w.writeAll("\">");
     }
     try w.writeAll("</div>");
 }
@@ -524,25 +585,25 @@ test "audit groups findings by section and opens only the ones with problems" {
         "https://a.example/ (this site). Reads",
         "<span class=\"awb-info\">0 FAIL</span><span class=\"awb-warn\">1 WARN</span><span class=\"awb-pass\">1 PASS</span>",
         "<details class=\"awb-group\"><summary>Stage 1 file checks<span class=\"awb-mono awb-muted\">1 pass</span>",
-        "<details class=\"awb-group\" open><summary>§4 Router and key<span class=\"awb-mono awb-muted\">1 warn</span>",
+        "<details class=\"awb-group\" open><summary>Router and key<span class=\"awb-mono awb-muted\">1 warn</span>",
         "X&lt;1&gt;</span><div><p>&lt;b&gt;</p><small>fix &amp; retry</small>",
         "<summary>Other checks",
         ">check</span>",
-    }, &.{ "<b>", "hidden", "§5" });
+    }, &.{ "<b>", "hidden", "§" });
 }
 
 test "prover fragments show the witness, the diff and the guard result" {
     const result =
         \\"result":{"fault_kind":"agent_cycle","schedules":8,"failures":8,"shrink_runs":13,"witness":{"original_step_count":16,
-        \\"shrunk_step_count":3,"spec_ref":"§6","invariant_broken":"acyclic","repro_json":"{\"a\":\"</pre>\"}"}}
+        \\"shrunk_step_count":3,"spec_ref":"Section 6","invariant_broken":"acyclic","repro_json":"{\"a\":\"</pre>\"}"}}
     ;
     const rows =
         \\"rows":[{"step_index":0,"action":"go","before_outcome":"ok","before_detail":"completed","after_outcome":"ok","after_detail":"completed","changed":false},
         \\{"step_index":1,"action":"<i>","before_outcome":"failed_invariant","before_detail":"loop","after_outcome":"error_visible","after_detail":"halted","changed":true}]
     ;
     try expectParts("{\"view\":\"prover_summary\"," ++ result ++ "}", &.{
-        "16 steps reduced to 3", "13 replays. 8 of 8 schedules broke the rule.",
-        "Broken rule (§6): acyclic",
+        "16 steps reduced to 3",            "13 replays. 8 of 8 schedules broke the rule.",
+        "Broken rule (Section 6): acyclic",
     }, &.{});
     const held = "," ++ result ++ ",\"diff\":{\"after_broken\":\"\"," ++ rows ++ "}";
     try expectParts("{\"view\":\"trace\",\"guarded\":true" ++ held ++ "}", &.{
@@ -609,8 +670,32 @@ test "directory and peer map" {
     }, &.{});
     try expectRender("", "{\"view\":\"directory\",\"snapshot\":null}");
     try expectParts(
-        \\{"view":"peer_map","svg":"<svg/>","policy":{"passed":false,"fuel_used":9,"verdicts":[{"rule":"a","passed":true},{"rule":"b","passed":false},{"rule":"c","passed":false}]}}
-    , &.{ "src=\"data:image/svg+xml;base64,PHN2Zy8+\"", "class=\"awb-fail\">Policy check: FAIL, 3 rules (failed: b, c), fuel 9 of 1024" }, &.{"<svg"});
+        \\{"view":"peer_map","svg":"<svg/>"}
+    , &.{"src=\"data:image/svg+xml;base64,PHN2Zy8+\""}, &.{"<svg"});
+}
+
+test "headerLinks, tabs, proverContext and peerMapPanel render escaped markup" {
+    var out: Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try headerLinks(&out.writer, "https://shop.example/", "Copied", true);
+    try testing.expect(std.mem.find(u8, out.written(), "<details class=\"awb-ci-pop\" open>") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "url: \"https://shop.example/\"") != null);
+    try testing.expect(std.mem.find(u8, out.written(), ">Copied</button>") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "https://github.com/BnCStudios/agentic-web-bench") != null);
+
+    out.clearRetainingCapacity();
+    try tabs(&out.writer, .prover);
+    try testing.expect(std.mem.find(u8, out.written(), "id=\"tab-prover\" data-burin-action=\"tab:prover\" aria-current=\"true\"") != null);
+
+    out.clearRetainingCapacity();
+    try proverContext(&out.writer, "https://shop.example/", "shop_front", "https://peer.example", "B6-CYCLE");
+    try testing.expect(std.mem.find(u8, out.written(), "Back to B6-CYCLE") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "shop_front") != null);
+
+    out.clearRetainingCapacity();
+    try peerMapPanel(&out.writer, .site, "<svg/>", "1 peer declared.");
+    try testing.expect(std.mem.find(u8, out.written(), "data-burin-action=\"map-scope:site\" aria-pressed=\"true\"") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "1 peer declared.") != null);
 }
 
 fn renderOnce(gpa: Allocator, json: []const u8) !void {
