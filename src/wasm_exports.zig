@@ -7,6 +7,7 @@
 //!   - `ap_reset()`
 //!   - `ap_audit(ptr: u32, len: u32) -> u64`   (`(out_ptr << 32) | out_len`)
 //!   - `ap_fuzz(ptr: u32, len: u32) -> u64`    (`(out_ptr << 32) | out_len`)
+//!   - `ap_render(ptr: u32, len: u32) -> u64`  (JSON in, escaped HTML fragment out)
 //!   - `ap_vault_check_leak(key_ptr, key_len, text_ptr, text_len) -> u32` (1 = clean, 0 = leak)
 //!
 //! Also forces semantic analysis of `auditor`, `engine`, `prover`, and `vault`
@@ -21,6 +22,7 @@ const prover = @import("prover.zig");
 const vault = @import("vault.zig");
 const policy_script = @import("policy_script.zig");
 const topology = @import("topology.zig");
+const ui_fragments = @import("ui_fragments.zig");
 
 /// Static 6 MiB linear bump arena — zero host imports, instant reset between calls.
 var arena_buf: [6 * 1024 * 1024]u8 = undefined;
@@ -485,7 +487,7 @@ export fn ap_topology(ptr: u32, len: u32) u64 {
     return packSlice(json);
 }
 
-/// Renders a dark-mode peer topology SVG directly from Zig WASM.
+/// Renders the peer topology SVG in the page's light palette directly from Zig WASM.
 export fn ap_topology_svg(ptr: u32, len: u32) u64 {
     const a = alloc();
     const raw = inputSlice(ptr, len);
@@ -497,4 +499,9 @@ export fn ap_topology_svg(ptr: u32, len: u32) u64 {
         return packSlice("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
     };
     return packSlice(svg);
+}
+
+/// Renders one escaped HTML fragment for the page. The input's `view` selects it.
+export fn ap_render(ptr: u32, len: u32) u64 {
+    return packSlice(ui_fragments.renderJson(alloc(), inputSlice(ptr, len)) catch ui_fragments.failure);
 }

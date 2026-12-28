@@ -1026,15 +1026,15 @@ pub fn topologyToJson(allocator: Allocator, report: *const TopologyReport) ![]u8
 // column run through the gaps and a lane under the graph, so no line crosses a card.
 // All coordinates are integers.
 
-const c_canvas = "#0c0e0f";
-const c_card = "#121516";
-const c_safe = "#3ecf8e";
-const c_write = "#e5a93c";
-const c_cycle = "#f0655b";
-const c_unknown = "#7d8783";
-const c_text = "#e8ecea";
-const c_muted = "#9aa5a1";
-const c_rule = "#262b2d";
+const c_canvas = "#ffffff";
+const c_card = "#faf9f5";
+const c_safe = "#165d53";
+const c_write = "#9a5b13";
+const c_cycle = "#b42318";
+const c_unknown = "#596269";
+const c_text = "#171b1e";
+const c_muted = "#596269";
+const c_rule = "#e2dfd7";
 
 const card_w = 240;
 const card_h = 88;
@@ -1063,7 +1063,7 @@ const Look = enum {
 fn lookOf(s: Site) Look {
     if (s.in_cycle) return .cycle;
     if (s.write_bridge) return .write;
-    // Emerald claims that the files were read and show no exposure; do not claim it otherwise.
+    // Pine claims that the files were read and show no exposure; do not claim it otherwise.
     if (!s.crawled or !s.has_manifest or s.unreadable.len > 0 or s.open_peer_policy) return .unknown;
     return .safe;
 }
@@ -1229,7 +1229,7 @@ fn plural(n: usize) []const u8 {
     return if (n == 1) "" else "s";
 }
 
-/// Render the graph as a standalone dark SVG. The caller owns the result.
+/// Render the graph as a standalone SVG in the light palette of `src/ui_app.zig`. The caller owns the result.
 pub fn renderTopologySvg(allocator: Allocator, report: *const TopologyReport) Allocator.Error![]u8 {
     var arena_impl: std.heap.ArenaAllocator = .init(allocator);
     defer arena_impl.deinit();
@@ -1534,6 +1534,7 @@ test "empty input" {
     defer testing.allocator.free(svg);
     try expectWellFormed(svg);
     try testing.expect(std.mem.find(u8, svg, "No sites were supplied.") != null);
+    try testing.expect(std.mem.find(u8, svg, "fill=\"#ffffff\"/>") != null);
 }
 
 test "a single isolated site is safe only when its manifest was read" {

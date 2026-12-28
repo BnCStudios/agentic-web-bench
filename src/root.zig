@@ -11,6 +11,7 @@ pub const prover = @import("prover.zig");
 pub const vault = @import("vault.zig");
 pub const policy_script = @import("policy_script.zig");
 pub const topology = @import("topology.zig");
+pub const ui_fragments = @import("ui_fragments.zig");
 
 test {
     _ = model;
@@ -20,4 +21,5 @@ test {
     _ = vault;
     _ = policy_script;
     _ = topology;
+    _ = ui_fragments;
 }

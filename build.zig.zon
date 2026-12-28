@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .burin = .{
-            .url = "git+https://github.com/William-BnCRocks/burin#761c2d3daae4bd6b41a4d99c5184b69f5c0c0ac9",
-            .hash = "burin-0.3.0-SQgOl2m_ggDO3KNG89A_I2cQeHQxN0lx1JYIEC8tJf7t",
+            .url = "https://github.com/William-BnCRocks/burin/archive/6b0e3f95f1a0e964a78ddd319c148fea7a5468f8.tar.gz",
+            .hash = "burin-0.4.0-SQgOl8_3qgAjBnT0cGxbK9GYREEPBJBIEYELMnFRyUHp",
         },
     },
     .paths = .{

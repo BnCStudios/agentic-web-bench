@@ -21,6 +21,8 @@ pub fn main(init: std.process.Init) !void {
     try burin.ui.web.documentWithOptions(ui_app.app, &state, &html_out.writer, .{
         .navigation = false,
         .fragments = false,
+        .color_scheme = .light,
+        .theme_color = 0xfaf9f5ff,
         .stylesheet_href = "./_burin/components.css",
         .manifest_href = "./agent-manifest.json",
         .module_scripts = &.{"./awb_bridge.mjs"},
@@ -29,9 +31,125 @@ pub fn main(init: std.process.Init) !void {
     var css_out: std.Io.Writer.Allocating = .init(alloc);
     defer css_out.deinit();
     try burin.ui.web.stylesheet(ui_app.app, &css_out.writer);
+    try writePalette(&css_out.writer);
+    try css_out.writer.writeAll(page_rules);
 
     const html_path = try std.fs.path.join(alloc, &.{ out_dir, "index.html" });
     try cwd.writeFile(io, .{ .sub_path = html_path, .data = html_out.written() });
     const css_path = try std.fs.path.join(alloc, &.{ out_dir, "_burin/components.css" });
     try cwd.writeFile(io, .{ .sub_path = css_path, .data = css_out.written() });
 }
+
+/// Publishes the colors of `src/ui_app.zig` as `--awb-*` for the rules below.
+fn writePalette(w: *std.Io.Writer) !void {
+    try w.writeAll(":root{");
+    for (ui_app.palette) |c| try w.print("--awb-{s}:#{x:0>6};", .{ c.name, c.rgba >> 8 });
+    try w.writeAll("--awb-mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}\n");
+}
+
+/// What `burin.ui.Style` cannot express, and the classes that `src/ui_fragments.zig` uses.
+/// Follows the generated rules, so equal selectors here win.
+const page_rules =
+    \\:root { background: var(--awb-paper); scrollbar-color: #cfc9bc transparent; }
+    \\.burin { overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+    \\.burin h1 { letter-spacing: -0.025em; margin: 8px 0 0; }
+    \\.burin small { line-height: 1.45; }
+    \\.burin main > .row { align-items: baseline; padding-bottom: 12px; border-bottom: 1px solid var(--awb-border); }
+    \\.burin main > .column { gap: 8px; margin-bottom: 8px; }
+    \\.burin main > .column > p { max-width: 76ch; color: var(--awb-muted); }
+    \\.burin article > small { max-width: 90ch; }
+    \\.burin label { font-size: 12px; font-weight: 400; color: var(--awb-muted); }
+    \\.burin :is(select, input, textarea) { margin-top: 4px; }
+    \\.burin :is(input, textarea)::placeholder { color: var(--awb-muted); opacity: 1; }
+    \\/* Selects carry 4px of native inset, so 8px here lines their text up with the 12px inputs. */
+    \\.burin input { height: 36px; padding: 0 12px; }
+    \\.burin select { height: 36px; padding: 0 8px; }
+    \\.burin textarea { padding: 8px 12px; }
+    \\.burin :is(input[name="model"], input[name="seed"], input[name="site_url"]) { font-family: var(--awb-mono); }
+    \\.burin article > .row { align-items: center; }
+    \\.burin article { scroll-margin-top: 24px; }
+    \\.burin form .row > button { align-self: flex-end; }
+    \\.burin button[type] { min-width: 0; height: 36px; padding: 0 14px; white-space: nowrap; line-height: 1; transition: background-color 120ms ease, border-color 120ms ease; }
+    \\.burin button:hover { box-shadow: none; background: var(--awb-accent-hover); border-color: var(--awb-accent-hover); }
+    \\.burin button:is([data-burin-style], .awb-btn-secondary):hover { background: var(--awb-accent-tint); border-color: var(--awb-accent); }
+    \\.burin button:disabled { opacity: 0.5; cursor: default; }
+    \\.burin :focus-visible { outline: 2px solid var(--awb-accent); outline-offset: 2px; }
+    \\.burin main > details > summary { font-size: 15px; font-weight: 600; }
+    \\/* The open summary keeps 16px below its text; pull the content up to a 12px gap. */
+    \\.burin main > details > .column { margin-top: -4px; }
+    \\.burin main > :is(.column, details) small { line-height: inherit; }
+    \\.burin [data-burin-region] > :is(small, span) { display: block; font-size: 13px; line-height: 1.45; }
+    \\.burin pre[data-burin-code] { padding: 12px; max-height: 240px; overflow: auto; scrollbar-width: thin; border-radius: 4px; background: var(--awb-input); border: 1px solid var(--awb-border); color: var(--awb-ink); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; }
+    \\
+    \\.burin .awb-stack { display: flex; flex-direction: column; gap: 12px; }
+    \\.burin .awb-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    \\.burin .awb-muted { color: var(--awb-muted); font-size: 13px; font-weight: 400; }
+    \\.burin .awb-mono { font-family: var(--awb-mono); font-size: 12px; }
+    \\.burin .awb-pass { color: var(--awb-pass); }
+    \\.burin .awb-warn { color: var(--awb-warn); }
+    \\.burin .awb-fail { color: var(--awb-fail); }
+    \\.burin .awb-info { color: var(--awb-muted); }
+    \\
+    \\.burin .awb-btn-secondary { background: var(--awb-surface); color: var(--awb-ink); border: 1px solid var(--awb-control); }
+    \\.burin input[aria-invalid="true"] { border-color: var(--awb-fail); }
+    \\.burin #awb-url-status:empty { margin-top: -8px; }
+    \\
+    \\.burin .awb-counts { display: flex; flex-wrap: wrap; gap: 16px; font-family: var(--awb-mono); font-size: 13px; font-weight: 600; }
+    \\.burin :is(.awb-group, .awb-details) { --burin-inset: 0px; background: none; border: 0; border-radius: 0; padding: 0; min-height: 0; }
+    \\.burin :is(.awb-group, .awb-details) > summary { min-height: 0; }
+    \\.burin .awb-group { border-top: 1px solid var(--awb-border); }
+    \\.burin .awb-group > summary { padding: 9px 0; font-size: 13px; font-weight: 600; color: var(--awb-ink); }
+    \\.burin .awb-group > summary > span { margin-left: 8px; font-weight: 400; }
+    \\.burin .awb-finding { display: grid; grid-template-columns: 44px 108px minmax(0, 1fr); gap: 12px; padding: 6px 0 6px 16px; font-size: 13px; }
+    \\.burin .awb-finding > .awb-mono { line-height: 20px; }
+    \\.burin .awb-finding p { font-size: 13px; }
+    \\
+    \\.burin .awb-headline { font-size: 15px; font-weight: 600; color: var(--awb-ink); margin-right: 8px; }
+    \\
+    \\.burin .awb-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; line-height: 20px; }
+    \\.burin .awb-table :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--awb-border); text-align: left; vertical-align: top; }
+    \\.burin .awb-table th { color: var(--awb-muted); font-size: 12px; font-weight: 600; }
+    \\.burin .awb-table :is(th, td):first-child { padding-left: 0; width: 28%; }
+    \\.burin .awb-table td.awb-mono { font-size: 13px; }
+    \\.burin .awb-table strong { display: block; font-weight: 600; }
+    \\.burin .awb-table strong::first-letter { text-transform: uppercase; }
+    \\.burin .awb-table .awb-cell-fail { background: var(--awb-fail-tint); }
+    \\.burin .awb-table .awb-cell-pass { background: var(--awb-pass-tint); }
+    \\.burin .awb-details > summary { font-size: 13px; color: var(--awb-muted); }
+    \\.burin .awb-details > pre[data-burin-code] { margin-top: 8px; }
+    \\.burin .awb-repro { position: relative; }
+    \\.burin .awb-repro > .awb-details > summary { padding-right: 120px; font-size: 15px; font-weight: 600; line-height: 36px; color: var(--awb-ink); }
+    \\.burin .awb-repro > button { position: absolute; top: 0; right: 0; }
+    \\.burin .awb-map { max-width: 100%; height: auto; border: 1px solid var(--awb-border); border-radius: 4px; background: var(--awb-surface); }
+    \\
+    \\.burin #awb-chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 360px; padding: 12px 0; overflow-y: auto; border: solid var(--awb-border); border-width: 1px 0; }
+    \\.burin #awb-chat-log:empty { padding: 0; border-bottom-width: 0; }
+    \\.burin .awb-msg { padding: 8px 12px; border-radius: 4px; border: 1px solid var(--awb-border); background: var(--awb-surface); font-size: 13px; white-space: pre-wrap; }
+    \\.burin .awb-msg > small { display: block; font-size: 12px; }
+    \\.burin .awb-msg-user { background: var(--awb-input); }
+    \\
+    \\#awb-consent::backdrop { background: rgba(23, 27, 30, 0.32); }
+    \\.burin #awb-consent { width: min(560px, calc(100vw - 32px)); padding: 24px; background: var(--awb-surface); color: var(--awb-ink); border: 1px solid var(--awb-border); border-radius: 6px; box-shadow: 0 8px 24px rgba(23, 27, 30, 0.12); }
+    \\/* The dialog moves focus itself, which :focus-visible skips after a mouse click. */
+    \\.burin #awb-consent button:focus { outline: 2px solid var(--awb-accent); outline-offset: 2px; }
+    \\.burin #awb-consent h2 { font-size: 18px; font-weight: 600; color: var(--awb-ink); }
+    \\.burin #awb-consent dl { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px 16px; margin: 16px 0; font-size: 14px; }
+    \\.burin #awb-consent dt { color: var(--awb-muted); }
+    \\.burin #awb-consent dd { margin: 0; overflow-wrap: anywhere; }
+    \\.burin #awb-consent .awb-details { margin-top: 12px; }
+    \\.burin #awb-consent .awb-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 16px; }
+    \\
+    \\@media (min-width: 980px) {
+    \\  .burin .workspace > aside { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; }
+    \\  .burin #awb-chat-log { flex: 0 1 auto; max-height: none; }
+    \\}
+    \\@media (max-width: 719px) {
+    \\  .burin .awb-finding { grid-template-columns: 44px minmax(0, 1fr); }
+    \\  .burin .awb-finding > div { grid-column: 1 / -1; }
+    \\  .burin form .row > button { align-self: stretch; }
+    \\}
+    \\@media (prefers-reduced-motion: reduce) {
+    \\  .burin *, .burin *::before, .burin *::after { transition: none; animation: none; scroll-behavior: auto; }
+    \\}
+    \\
+;

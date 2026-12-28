@@ -5,7 +5,8 @@
 const ui = @import("burin").ui;
 
 // Palette: warm paper, white cards, stone hairlines, one pine accent.
-// `web/awb_bridge.mjs` repeats these values for the parts it renders at run time.
+// `src/gen_web.zig` publishes `palette` to the stylesheet for the parts drawn at run time, and
+// `src/topology.zig` repeats the values it needs, because an SVG in an image sees no page styles.
 const c_paper: u32 = 0xfaf9f5ff;
 const c_surface: u32 = 0xffffffff;
 const c_input: u32 = 0xf6f5f0ff;
@@ -18,6 +19,24 @@ const c_accent: u32 = 0x165d53ff;
 const c_fail: u32 = 0xb42318ff;
 const c_fail_bg: u32 = 0xfef3f2ff;
 const c_fail_border: u32 = 0xf1c0bbff;
+
+pub const palette = [_]struct { name: []const u8, rgba: u32 }{
+    .{ .name = "paper", .rgba = c_paper },
+    .{ .name = "surface", .rgba = c_surface },
+    .{ .name = "input", .rgba = c_input },
+    .{ .name = "border", .rgba = c_border },
+    .{ .name = "control", .rgba = c_control },
+    .{ .name = "ink", .rgba = c_ink },
+    .{ .name = "muted", .rgba = c_muted },
+    .{ .name = "accent", .rgba = c_accent },
+    .{ .name = "accent-hover", .rgba = 0x104740ff },
+    .{ .name = "accent-tint", .rgba = 0xeef5f3ff },
+    .{ .name = "pass", .rgba = 0x156144ff },
+    .{ .name = "pass-tint", .rgba = 0xecfdf3ff },
+    .{ .name = "warn", .rgba = 0x9a5b13ff },
+    .{ .name = "fail", .rgba = c_fail },
+    .{ .name = "fail-tint", .rgba = c_fail_bg },
+};
 
 const key_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "key" }};
 const key_save_attrs = [_]ui.DataAttr{.{ .name = "agent-check", .value = "key-save" }};
@@ -95,6 +114,26 @@ const audit_form = ui.Node{ .form = .{ .action = "/audit", .method = .get, .chil
     } }),
     .{ .fragment = .{ .id = "awb-url-status", .children = &.{} } },
 } } };
+
+/// `run` is what the bridge does on a click: a fault and its seed, or `peer-map`.
+fn example(comptime id: u32, comptime label: []const u8, comptime run: []const u8) ui.Node {
+    return ui.styled(secondary_style, .{ .submit = .{ .id = id, .label = label, .name = "example", .value = run, .validate = false, .variant = .secondary, .data_attrs = &.{.{ .name = "awb-example", .value = run }} } });
+}
+
+const examples_form = ui.Node{ .form = .{ .action = "/example", .method = .get, .children = &.{
+    .{ .row = &.{
+        .{ .caption = "Examples" },
+        example(40, "3-hop cycle", "agent_cycle:42"),
+        example(41, "Private data leak", "sly_data_leak:7"),
+        example(42, "Peer map", "peer-map"),
+    } },
+} } };
+
+const action_snippet =
+    \\- uses: BnCStudios/agentic-web-bench@v0.1.1
+    \\  with:
+    \\    url: "https://your-site.example/"
+;
 
 const save_form = ui.Node{ .form = .{ .action = "/save", .method = .get, .children = &.{
     ui.styled(secondary_style, .{ .submit = .{ .id = 12, .label = "Save report", .name = "save_act", .value = "save", .validate = false, .variant = .secondary, .data_attrs = &save_btn_attrs } }),
@@ -174,7 +213,7 @@ pub const app: ui.App = .{
             .{ .column = &.{
                 .{ .heading = "Audit an agentic website" },
                 .{ .text = "Check a site’s published agent files for missing or unsafe settings." },
-                .{ .fragment = .{ .id = "awb-examples", .children = &.{} } },
+                examples_form,
             } },
             .{ .card = &.{
                 .{ .title = "Target site" },
@@ -199,9 +238,11 @@ pub const app: ui.App = .{
             .{ .disclosure = .{
                 .summary = "Peer map, policy check and GitHub Action",
                 .children = &.{
-                    .{ .fragment = .{ .id = "awb-ecosystem", .children = &.{
-                        .{ .caption = "GitHub Action: uses: BnCStudios/agentic-web-bench@v0.1.1" },
-                    } } },
+                    ui.styled(.{ .gap = 12 }, .{ .column = &.{
+                        .{ .caption = "GitHub Action for your CI" },
+                        .{ .code = .{ .text = action_snippet, .label = "GitHub Action workflow step" } },
+                        .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading the peer map" }} } },
+                    } }),
                 },
             } },
         },
