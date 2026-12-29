@@ -246,7 +246,8 @@ fn auditSection(w: *Writer, section: Section, findings: []const Value) Error!voi
             try text(w, evidence);
             try w.writeAll("</code>");
         }
-        if (s.open()) {
+        const cors_info = s == .INFO and (std.mem.eql(u8, name, "M2") or std.mem.eql(u8, name, "N2"));
+        if (s.open() or cors_info) {
             try w.writeAll("<small>");
             try text(w, string(field(f, "remediation")));
             try w.writeAll("</small>");
@@ -485,7 +486,22 @@ pub fn ciYaml(w: *Writer, site_url: []const u8) Writer.Error!void {
     try w.writeByte('"');
 }
 
-/// Header right-hand links: CI & CLI popover (Action + local CLI + MCP) and GitHub link.
+/// Unescaped YAML for clipboard copy (escapes only quotes and backslashes inside the URL).
+pub fn ciYamlRaw(w: *Writer, site_url: []const u8) Writer.Error!void {
+    try w.writeAll("- uses: BnCStudios/agentic-web-bench@v0.1.1\n  with:\n    url: \"");
+    const target = if (site_url.len > 0) site_url else "https://your-site.example/";
+    for (target) |c| switch (c) {
+        '"', '\\' => {
+            try w.writeByte('\\');
+            try w.writeByte(c);
+        },
+        '\r', '\n' => {},
+        else => try w.writeByte(c),
+    };
+    try w.writeByte('"');
+}
+
+/// Header right-hand links: CI & CLI popover (Action + local CLI + stdio MCP) and GitHub link.
 pub fn headerLinks(w: *Writer, site_url: []const u8, copy_label: []const u8, open: bool) Writer.Error!void {
     try w.print("<div class=\"awb-header-nav\"><details class=\"awb-ci-pop\"{s}><summary>CI &amp; CLI</summary><div class=\"awb-ci-card\">" ++
         "<div class=\"awb-ci-head\"><span class=\"awb-muted\">GitHub Action</span>" ++
@@ -493,8 +509,10 @@ pub fn headerLinks(w: *Writer, site_url: []const u8, copy_label: []const u8, ope
     try text(w, copy_label);
     try w.writeAll("</button></div><pre data-burin-code tabindex=\"0\"><code>");
     try ciYaml(w, site_url);
-    try w.writeAll("</code></pre><span class=\"awb-muted\">Local CLI &amp; MCP server</span>" ++
-        "<pre data-burin-code tabindex=\"0\"><code>zig build audit-live &amp;&amp; ./zig-out/bin/awb-audit\n" ++
+    try w.writeAll("</code></pre><span class=\"awb-muted\">Local CLI &amp; stdio MCP server</span>" ++
+        "<pre data-burin-code tabindex=\"0\"><code>zig build audit-live\n" ++
+        "./zig-out/bin/awb-audit check --dir ./web\n" ++
+        "./zig-out/bin/awb-audit simulate --fault agent_cycle --seed 42\n" ++
         "zig build mcp &amp;&amp; ./zig-out/bin/awb-mcp</code></pre></div></details>" ++
         "<a href=\"https://github.com/BnCStudios/agentic-web-bench\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></div>");
 }

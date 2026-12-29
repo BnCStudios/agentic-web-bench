@@ -352,7 +352,9 @@ fn currentAudit(a: Allocator, report_json: []const u8) ![]u8 {
     var open: std.ArrayList(Value) = .empty;
     for (items(get(report, "findings"))) |f| {
         const severity = str(f, "severity");
-        if (open.items.len < 16 and (std.mem.eql(u8, severity, "FAIL") or std.mem.eql(u8, severity, "WARN"))) try open.append(a, f);
+        const code = str(f, "code");
+        const cors_info = std.mem.eql(u8, severity, "INFO") and (std.mem.eql(u8, code, "M2") or std.mem.eql(u8, code, "N2"));
+        if (open.items.len < 16 and (std.mem.eql(u8, severity, "FAIL") or std.mem.eql(u8, severity, "WARN") or cors_info)) try open.append(a, f);
     }
     return Stringify.valueAlloc(a, .{
         .site_url = get(report, "site_url"),

@@ -225,6 +225,7 @@ const Param = struct {
 const site_params = [_]Param{
     .{ .name = "site_url", .kind = .text, .required = true, .doc = "URL of the folder that serves agent-manifest.json." },
     .{ .name = "manifest_json", .kind = .text, .required = true, .doc = "Full text of agent-manifest.json." },
+    .{ .name = "network_url", .kind = .text, .doc = "Optional URL of the selected network file when the manifest lists multiple networks." },
     .{ .name = "network_json", .kind = .text, .doc = "Full text of the network file that the manifest names." },
     .{ .name = "links_json", .kind = .text, .doc = "Full text of links.json, if the site has one." },
     .{ .name = "bridge_js_source", .kind = .text, .doc = "Full text of the site's bridge script, if it has one." },
@@ -376,6 +377,7 @@ const Args = struct {
         return .{
             .site_url = a.text("site_url").?,
             .manifest_json = a.text("manifest_json").?,
+            .network_url = a.text("network_url") orelse "",
             .network_json = a.text("network_json") orelse "",
             .links_json = a.text("links_json") orelse "",
             .bridge_js_source = a.text("bridge_js_source") orelse "",
@@ -469,7 +471,15 @@ fn preflightPeer(args: *Args) ![]const u8 {
     }
     for ([_]model.Severity{ .fail, .warn }) |severity| for (report.findings) |f| {
         if (f.severity != severity) continue;
-        try s.write(.{ .source = "audit", .severity = severity.label(), .code = f.code, .summary = f.summary, .evidence = f.evidence });
+        try s.write(.{
+            .source = "audit",
+            .severity = severity.label(),
+            .code = f.code,
+            .summary = f.summary,
+            .evidence = f.evidence,
+            .remediation = f.remediation,
+            .patch_id = f.patch_id,
+        });
     };
     try s.endArray();
     // Rules that static files cannot settle are INFO. They do not change the decision, so

@@ -68,6 +68,7 @@ const chat_tools =
     \\{"type":"function","function":{"name":"website_shrink_counterexample","description":"Shrink a failing scenario in the fictional reference runtime to its minimal steps.","parameters":{"type":"object","properties":{"fault_kind":{"type":"string","enum":["peer_http_403","peer_http_500","redirect_new_origin","prompt_injection_payload","agent_cycle","over_budget_loop","sly_data_leak","router_hijack_attempt","missing_api_key","undeclared_write_action","mcp_unapproved_call"]},"seed":{"type":"integer","minimum":0}},"required":["fault_kind"],"additionalProperties":false}}},
     \\{"type":"function","function":{"name":"website_apply_policy_patch_diff","description":"Show a guard comparison and manifest patch preview for a synthetic fault in the reference runtime.","parameters":{"type":"object","properties":{"fault_kind":{"type":"string","enum":["peer_http_403","peer_http_500","redirect_new_origin","prompt_injection_payload","agent_cycle","over_budget_loop","sly_data_leak","router_hijack_attempt","missing_api_key","undeclared_write_action","mcp_unapproved_call"]},"seed":{"type":"integer","minimum":0}},"required":["fault_kind"],"additionalProperties":false}}},
     \\{"type":"function","function":{"name":"website_preflight_check","description":"Validate pasted manifest and network JSON objects locally with zero network requests.","parameters":{"type":"object","properties":{"manifest":{"type":"object"},"network":{"type":"object"},"network_name":{"type":"string"}},"required":["manifest","network"],"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_inspect_peer_map","description":"Read the current site's declared peer map summary without contacting any peer.","parameters":{"type":"object","properties":{},"additionalProperties":false}}},
     \\{"type":"function","function":{"name":"website_save_audit_report","description":"Save the current audit report to disk after visitor approval.","parameters":{"type":"object","properties":{"format":{"type":"string","enum":["json","markdown"]}},"required":["format"],"additionalProperties":false}}}
 ;
 
@@ -170,7 +171,7 @@ const Task = union(enum) {
     snapshot,
     site_file: FileName,
     models: usize,
-    chat: usize,
+    chat: struct { router: usize, gen: u32 },
     dialog,
     download: Format,
     copy,
@@ -273,6 +274,7 @@ pub const App = struct {
     dir_summary: Field(256) = .{},
     site_summary: Field(256) = .{},
     chat_count: u32 = 0,
+    chat_gen: u32 = 0,
     tool_round: u8 = 0,
 
     report: Slot,
@@ -391,7 +393,7 @@ pub const App = struct {
             },
             .site_file => |name| try app.siteFile(name, outcome, value, bytes),
             .models => |router| try app.modelsReply(router, outcome, value, bytes),
-            .chat => |router| try app.chatReply(router, outcome, value, bytes),
+            .chat => |c| try app.chatReply(c.router, c.gen, outcome, value, bytes),
             .dialog => try app.settleDialog(outcome),
             .download => |format| try app.chat("AWB", if (outcome == .ok)
                 try app.fmt("The browser was asked to save {s}. The page cannot see whether it finished.", .{format.fileName()})
@@ -667,7 +669,7 @@ pub const App = struct {
 
     fn copyCi(app: *App) !void {
         var out: Writer.Allocating = .init(app.temp());
-        ui.ciYaml(&out.writer, app.audited_url.trimmed()) catch return error.OutOfMemory;
+        ui.ciYamlRaw(&out.writer, app.audited_url.trimmed()) catch return error.OutOfMemory;
         try app.request(.copy_ci, .{ .op = .clipboard_write, .body = out.written() });
     }
 
@@ -1163,7 +1165,6 @@ pub const App = struct {
             .{ .region = "awb-trace", .view = .trace },
         };
         for (views) |v| {
-            app.scratch.reset();
             const input = try app.fmt("{{\"view\":\"{t}\",\"guarded\":{},\"result\":{s},\"diff\":{s}}}", .{ v.view, app.is_guarded, app.fuzz.get(), app.diff.get() });
             try app.region(v.region, try app.draw(input));
         }
@@ -1281,6 +1282,7 @@ pub const App = struct {
         } else return;
         if (router == app.router) return; // `input` and `change` both report one choice.
         app.router = router;
+        app.chat_gen +%= 1;
         app.models_in_flight = false;
         try app.setDisabled("load-models", false);
         app.model_name.set(providers[router].model);
@@ -1326,11 +1328,17 @@ pub const App = struct {
         try app.chat("You", text);
 
         const instructions = app.instructions.get();
+        const sidebar_note = " In this sidebar, call website_run_deterministic_fuzz, website_shrink_counterexample, website_apply_policy_patch_diff, website_preflight_check, website_inspect_peer_map, website_audit_site_manifest, and website_save_audit_report directly.";
+        const sys_prompt = if (instructions.len > 0)
+            try app.fmt("{s}{s}", .{ instructions, sidebar_note })
+        else
+            "You are Agentic Web Bench's front auditor." ++ sidebar_note;
         const Message = struct { role: []const u8, content: []const u8 };
         const initial: []const Message = &.{
-            .{ .role = "system", .content = if (instructions.len > 0) instructions else "You are Agentic Web Bench's front auditor." },
+            .{ .role = "system", .content = sys_prompt },
             .{ .role = "user", .content = text },
         };
+        app.chat_gen +%= 1;
         app.tool_round = 0;
         const msgs_json = try std.json.Stringify.valueAlloc(app.temp(), initial, .{});
         app.chat_messages.set(msgs_json) catch return app.chat("AWB", "The conversation exceeded the chat buffer.");
@@ -1343,7 +1351,7 @@ pub const App = struct {
         const key = app.vault.keyForAttachment(endpoint) orelse
             return app.chat("AWB", "No API key set. Paste a key in the API key field and select Use key.");
         const chosen = app.model_name.trimmed();
-        try app.request(.{ .chat = app.router }, .{
+        try app.request(.{ .chat = .{ .router = app.router, .gen = app.chat_gen } }, .{
             .op = .http_fetch,
             .method = .post,
             .flags = chat_flags,
@@ -1356,7 +1364,8 @@ pub const App = struct {
         });
     }
 
-    fn chatReply(app: *App, router: usize, outcome: web.EffectOutcome, status: u32, bytes: []const u8) !void {
+    fn chatReply(app: *App, router: usize, gen: u32, outcome: web.EffectOutcome, status: u32, bytes: []const u8) !void {
+        if (gen != app.chat_gen or router != app.router) return;
         const origin = routerOrigin(router);
         if (outcome == .too_large) return app.chat("AWB", try app.fmt("The answer from {s} was over 1 MB, so it was dropped.", .{origin}));
         if (outcome != .ok) return app.chat("AWB", try app.fmt("Could not reach {s}. Nothing was answered.", .{origin}));
@@ -1372,14 +1381,18 @@ pub const App = struct {
         const calls = items(get(message, "tool_calls"));
         const content = str(message, "content");
         if (calls.len == 0) return app.chat("front_auditor", if (content.len > 0) content else "(empty response)");
+        if (app.tool_round >= max_tool_rounds) {
+            return app.chat("AWB", "Reached the maximum number of tool rounds for this message.");
+        }
 
         var tool_replies: std.ArrayList(u8) = .empty;
         var need_followup = false;
-        for (calls) |call| {
+        const batch = calls[0..@min(calls.len, 4)];
+        for (batch) |call| {
             const call_id = str(call, "id");
             const out_json = try app.callTool(get(call, "function"));
             if (out_json) |res| {
-                const scrubbed = try app.vault.scrubSecrets(app.temp(), clip(res, 8192));
+                const scrubbed = try app.vault.scrubSecrets(app.temp(), res);
                 const sep = if (tool_replies.items.len > 0) "," else "";
                 const entry = try app.fmt("{s}{{\"role\":\"tool\",\"tool_call_id\":{f},\"content\":{f}}}", .{
                     sep,
@@ -1391,9 +1404,6 @@ pub const App = struct {
             }
         }
         if (!need_followup) return;
-        if (app.tool_round >= max_tool_rounds) {
-            return app.chat("AWB", "Reached the maximum number of tool rounds for this message.");
-        }
         app.tool_round += 1;
         const prev = app.chat_messages.get();
         if (prev.len < 2 or prev[prev.len - 1] != ']') return;
@@ -1408,6 +1418,13 @@ pub const App = struct {
     fn callTool(app: *App, function: Value) !?[]const u8 {
         const raw_name = str(function, "name");
         const bare_name = cut(raw_name, "website_") orelse raw_name;
+        if (std.mem.eql(u8, bare_name, "inspect_peer_map")) {
+            return try app.json(.{
+                .scope = @tagName(app.map_scope),
+                .summary = if (app.map_scope == .site) app.site_summary.trimmed() else app.dir_summary.trimmed(),
+                .has_svg = (if (app.map_scope == .site) app.site_svg.len else app.dir_svg.len) > 0,
+            });
+        }
         const action = std.meta.stringToEnum(site_actions.Name, bare_name) orelse {
             try app.chat("AWB", try app.fmt("The model asked for \"{s}\", which this chat does not offer. Nothing was run.", .{clip(raw_name, 60)}));
             return null;
@@ -1455,21 +1472,30 @@ pub const App = struct {
                 return try site_actions.invoke(app.temp(), req, app.current());
             },
             .run_deterministic_fuzz, .shrink_counterexample, .apply_policy_patch_diff => {
-                if (site_actions.faultNamed(str(args, "fault_kind"))) |fault| {
-                    const seed: u64 = switch (get(args, "seed")) {
-                        .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else 1,
-                        else => 1,
-                    };
-                    app.fault = fault;
-                    app.seed.set(try app.fmt("{d}", .{seed}));
-                    try app.setValue("fault", fault.label());
-                    try app.setValue("seed", app.seed.trimmed());
-                    app.active_tab = .prover;
-                    try app.showTabs(.prover);
-                    try app.runFault(fault, seed, action == .apply_policy_patch_diff);
-                }
-                const req = try app.fmt("{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ @tagName(action), if (args_str.len > 0) args_str else "{}" });
-                return try site_actions.invoke(app.temp(), req, app.current());
+                const fault = site_actions.faultNamed(str(args, "fault_kind")) orelse
+                    return "{\"status\":\"error\",\"reason\":\"fault_kind must name one of the published faults\"}";
+                const seed: u64 = switch (get(args, "seed")) {
+                    .null => 1,
+                    .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else return "{\"status\":\"error\",\"reason\":\"seed is out of range\"}",
+                    else => return "{\"status\":\"error\",\"reason\":\"seed must be an integer\"}",
+                };
+                app.fault = fault;
+                app.seed.set(try app.fmt("{d}", .{seed}));
+                try app.setValue("fault", fault.label());
+                try app.setValue("seed", app.seed.trimmed());
+                app.active_tab = .prover;
+                try app.showTabs(.prover);
+                try app.runFault(fault, seed, action == .apply_policy_patch_diff);
+                return switch (action) {
+                    .run_deterministic_fuzz => try app.fmt("{{\"status\":\"succeeded\",\"result\":{s}}}", .{app.fuzz.get()}),
+                    .shrink_counterexample => blk: {
+                        const fuzzed = std.json.parseFromSliceLeaky(Value, app.temp(), app.fuzz.get(), .{}) catch .null;
+                        const w = get(fuzzed, "witness");
+                        break :blk try app.fmt("{{\"status\":\"succeeded\",\"result\":{f}}}", .{std.json.fmt(w, .{})});
+                    },
+                    .apply_policy_patch_diff => try app.fmt("{{\"status\":\"succeeded\",\"result\":{s}}}", .{app.diff.get()}),
+                    else => unreachable,
+                };
             },
             .preflight_check => {
                 const req = try app.fmt("{{\"name\":\"preflight_check\",\"arguments\":{s}}}", .{if (args_str.len > 0) args_str else "{}"});

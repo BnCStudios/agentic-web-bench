@@ -61,6 +61,12 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_cdp_tests.step);
     test_step.dependOn(&run_mcp_tests.step);
     test_step.dependOn(&run_contract_tests.step);
+    const cli_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/audit_cli.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = cli_test_mod })).step);
 
     // Real wasm32-freestanding binary with exported ABI 1 entrypoints.
     const wasm_target = b.resolveTargetQuery(.{

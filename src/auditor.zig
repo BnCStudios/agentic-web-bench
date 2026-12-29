@@ -1047,7 +1047,7 @@ const Audit = struct {
                 .info,
                 "Readable from this browser origin, but the raw Access-Control-Allow-Origin header is hidden.",
                 "browser allowed cross-origin read; raw header unavailable",
-                "Run awb-audit or curl -I -H 'Origin: https://caller.example' to verify wildcard *.",
+                "Use curl -I -H 'Origin: https://caller.example' <url> or the GitHub Action url mode to verify wildcard *.",
             );
         }
         if (!a.b.cors_probed_with_origin) {

@@ -18,6 +18,10 @@ inputs:
     description: Set to "true" to fail the step on a WARN too.
     required: false
     default: "false"
+  policy:
+    description: Optional policy script file to evaluate against the audit report.
+    required: false
+    default: ""
   zig_version:
     description: Zig release that builds the auditor.
     required: false
@@ -94,26 +98,6 @@ runs:
           exit 1
         }
 
-        # awb-audit has a fixed site list, so this runner gives the same auditor any site.
-        cat > "$out/site.zig" <<'ZIG'
-        const std = @import("std");
-        const awb = @import("awb");
-
-        pub fn main(init: std.process.Init) !void {
-            const a = init.arena.allocator();
-            const args = try init.minimal.args.toSlice(a);
-            const text = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], a, .limited(256 * 1024 * 1024));
-            const bundle = try std.json.parseFromSliceLeaky(awb.model.SiteBundle, a, text, .{});
-            const report = try awb.auditor.auditSite(a, bundle);
-            var buf: [4096]u8 = undefined;
-            var out = std.Io.File.stdout().writer(init.io, &buf);
-            try out.interface.writeAll(try awb.auditor.auditReportToJson(a, &report));
-            try out.interface.flush();
-        }
-        ZIG
-        "$ZIG" build-exe --dep awb "-Mroot=$out/site.zig" "-Mawb=$AWB_SOURCE/src/root.zig" \
-          --cache-dir "$out/cache" "-femit-bin=$out/bin/awb-site"
-
     - name: Audit
       id: audit
       shell: python3 {0}
@@ -121,6 +105,7 @@ runs:
         AWB_URL: ${{ inputs.url }}
         AWB_DIRECTORY: ${{ inputs.directory }}
         AWB_FAIL_ON_WARN: ${{ inputs.fail_on_warn }}
+        AWB_POLICY: ${{ inputs.policy }}
       run: |
         import functools, html, http.server, json, os, re, subprocess, sys, threading, time
         import urllib.error, urllib.request
@@ -212,10 +197,14 @@ runs:
             path = os.path.join(OUT, "bundle.json")
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(bundle, f)
-            run = subprocess.run([os.path.join(OUT, "bin", "awb-site"), path], capture_output=True, timeout=120)
-            if run.returncode != 0:
+            cmd = [os.path.join(OUT, "bin", "awb-audit"), "check", "--bundle", path, "--json"]
+            policy_path = os.environ.get("AWB_POLICY", "").strip()
+            if policy_path:
+                cmd.extend(["--policy", policy_path])
+            run = subprocess.run(cmd, capture_output=True, timeout=120)
+            if run.returncode not in (0, 1):
                 raise AuditError("the auditor stopped: " + run.stderr.decode("utf-8", "replace")[-300:])
-            return json.loads(run.stdout)["findings"]
+            return json.loads(run.stdout)["report"]["findings"]
 
         def as_object(text):
             try:
