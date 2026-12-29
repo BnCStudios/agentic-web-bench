@@ -1328,14 +1328,9 @@ pub const App = struct {
         try app.chat("You", text);
 
         const instructions = app.instructions.get();
-        const sidebar_note = " In this sidebar, call website_run_deterministic_fuzz, website_shrink_counterexample, website_apply_policy_patch_diff, website_preflight_check, website_inspect_peer_map, website_audit_site_manifest, and website_save_audit_report directly.";
-        const sys_prompt = if (instructions.len > 0)
-            try app.fmt("{s}{s}", .{ instructions, sidebar_note })
-        else
-            "You are Agentic Web Bench's front auditor." ++ sidebar_note;
         const Message = struct { role: []const u8, content: []const u8 };
         const initial: []const Message = &.{
-            .{ .role = "system", .content = sys_prompt },
+            .{ .role = "system", .content = if (instructions.len > 0) instructions else "You are Agentic Web Bench's front auditor." },
             .{ .role = "user", .content = text },
         };
         app.chat_gen +%= 1;
