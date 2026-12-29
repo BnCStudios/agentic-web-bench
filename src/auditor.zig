@@ -934,13 +934,13 @@ const Audit = struct {
         try a.add(code, .pass, summary, evidence, "No change needed.");
     }
 
-    /// Record a rule that static files cannot settle, and name the fault that can.
+    /// Record a rule that static files cannot settle, pointing to the reference simulator.
     fn unproven(a: *Audit, comptime code: []const u8, summary: []const u8, evidence: []const u8) !void {
         const c = comptime checkDef(code);
         const next = comptime if (c.fault == .none)
             "Not provable from the published files; confirm it in the runtime."
         else
-            "Not provable from the published files; replay the prover fault " ++ c.fault.label() ++ ".";
+            "Not provable from the published files. Run the reference runtime simulator (" ++ c.fault.label() ++ ") to see how guards handle this rule.";
         try a.add(code, .info, summary, evidence, next);
     }
 
@@ -1040,6 +1040,15 @@ const Audit = struct {
         const fix = "Send \"Access-Control-Allow-Origin: *\" with " ++ file ++ " and with any redirect to it.";
         if (eql(acao, "*")) {
             return a.pass(code, "Any site can read " ++ file ++ ".", "Access-Control-Allow-Origin: *");
+        }
+        if (eql(acao, "browser-readable")) {
+            return a.add(
+                code,
+                .info,
+                "Readable from this browser origin, but the raw Access-Control-Allow-Origin header is hidden.",
+                "browser allowed cross-origin read; raw header unavailable",
+                "Run awb-audit or curl -I -H 'Origin: https://caller.example' to verify wildcard *.",
+            );
         }
         if (!a.b.cors_probed_with_origin) {
             const seen = if (acao.len == 0) "no Access-Control-Allow-Origin in a response to a request without Origin" else try a.fmt("Access-Control-Allow-Origin: {s}", .{acao});
@@ -2791,6 +2800,8 @@ test "missing CORS fails only when the request carried an Origin" {
         try testing.expectEqual(0, r.summary.fail_count);
     }
     b.cors_probed_with_origin = true;
+    b.manifest_cors = "browser-readable";
+    try expectOnly(b, "M2", .info);
     b.manifest_cors = "https://harbor.example";
     try expectOnly(b, "M2", .fail);
     b.manifest_cors = "https://caller.example";

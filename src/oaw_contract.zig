@@ -62,9 +62,26 @@ const page_policy =
     \\
 ;
 
-const save_tool =
-    \\{"type":"function","function":{"name":"website_save_audit_report","description":"Save the current audit report to disk after visitor approval.","parameters":{"type":"object","properties":{"format":{"type":"string","enum":["json","markdown"]}},"required":["format"]}}}
+const chat_tools =
+    \\{"type":"function","function":{"name":"website_audit_site_manifest","description":"Read the current audit summary on the page, or pass site_url to request an audit of another https site (requires visitor approval).","parameters":{"type":"object","properties":{"site_url":{"type":"string"}},"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_run_deterministic_fuzz","description":"Run a synthetic fault in the fictional reference runtime across 64 seeded schedules. Does not test any live website.","parameters":{"type":"object","properties":{"fault_kind":{"type":"string","enum":["peer_http_403","peer_http_500","redirect_new_origin","prompt_injection_payload","agent_cycle","over_budget_loop","sly_data_leak","router_hijack_attempt","missing_api_key","undeclared_write_action","mcp_unapproved_call"]},"seed":{"type":"integer","minimum":0}},"required":["fault_kind"],"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_shrink_counterexample","description":"Shrink a failing scenario in the fictional reference runtime to its minimal steps.","parameters":{"type":"object","properties":{"fault_kind":{"type":"string","enum":["peer_http_403","peer_http_500","redirect_new_origin","prompt_injection_payload","agent_cycle","over_budget_loop","sly_data_leak","router_hijack_attempt","missing_api_key","undeclared_write_action","mcp_unapproved_call"]},"seed":{"type":"integer","minimum":0}},"required":["fault_kind"],"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_apply_policy_patch_diff","description":"Show a guard comparison and manifest patch preview for a synthetic fault in the reference runtime.","parameters":{"type":"object","properties":{"fault_kind":{"type":"string","enum":["peer_http_403","peer_http_500","redirect_new_origin","prompt_injection_payload","agent_cycle","over_budget_loop","sly_data_leak","router_hijack_attempt","missing_api_key","undeclared_write_action","mcp_unapproved_call"]},"seed":{"type":"integer","minimum":0}},"required":["fault_kind"],"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_preflight_check","description":"Validate pasted manifest and network JSON objects locally with zero network requests.","parameters":{"type":"object","properties":{"manifest":{"type":"object"},"network":{"type":"object"},"network_name":{"type":"string"}},"required":["manifest","network"],"additionalProperties":false}}},
+    \\{"type":"function","function":{"name":"website_save_audit_report","description":"Save the current audit report to disk after visitor approval.","parameters":{"type":"object","properties":{"format":{"type":"string","enum":["json","markdown"]}},"required":["format"],"additionalProperties":false}}}
 ;
+
+const fictional_sim_ctx: prover.TargetContext = .{
+    .site_origin = "https://demo-site.example",
+    .partner_origin = "https://transit-peer.example",
+    .router_origin = "https://router.example",
+    .mcp_origin = "https://mcp.example",
+    .front_agent = "alpha_desk",
+    .specialist_agent = "route_planner",
+    .partner_agent = "transit_peer",
+};
+
+const max_tool_rounds: u8 = 4;
 
 // ---------------------------------------------------------------------------
 // Storage
@@ -97,6 +114,7 @@ pub const Buffers = struct {
     policy: [16 * 1024]u8,
     manifest: [64 * 1024]u8,
     instructions: [16 * 1024]u8,
+    chat_messages: [64 * 1024]u8,
 };
 
 /// Text that outlives an event.
@@ -255,6 +273,7 @@ pub const App = struct {
     dir_summary: Field(256) = .{},
     site_summary: Field(256) = .{},
     chat_count: u32 = 0,
+    tool_round: u8 = 0,
 
     report: Slot,
     fuzz: Slot,
@@ -265,6 +284,7 @@ pub const App = struct {
     policy: Slot,
     manifest: Slot,
     instructions: Slot,
+    chat_messages: Slot,
 
     pub fn init(buffers: *Buffers, scratch: *FixedBufferAllocator) App {
         return .{
@@ -281,6 +301,7 @@ pub const App = struct {
             .policy = .{ .buf = &buffers.policy },
             .manifest = .{ .buf = &buffers.manifest },
             .instructions = .{ .buf = &buffers.instructions },
+            .chat_messages = .{ .buf = &buffers.chat_messages },
         };
     }
 
@@ -580,8 +601,8 @@ pub const App = struct {
         }
         const line_end = std.mem.findScalar(u8, bytes, '\n') orelse bytes.len;
         const allowed = std.mem.trim(u8, bytes[0..line_end], " \r");
-        // The browser hides the header across origins, but it let this page read the answer.
-        file.cors = if (allowed.len == 0 and is_cross_origin) "*" else try a.dupe(u8, allowed);
+        // The browser hides the header across origins, so never fabricate a wildcard "*".
+        file.cors = if (allowed.len == 0 and is_cross_origin) "browser-readable" else try a.dupe(u8, allowed);
         file.status = std.math.cast(u16, value) orelse 0;
         if (file.status != 200) return .{ .file = file, .problem = try app.keep("HTTP {d}: {s}", .{ value, url }) };
         file.text = try toUtf8(a, bytes[@min(line_end + 1, bytes.len)..]);
@@ -619,7 +640,7 @@ pub const App = struct {
     fn showAudit(app: *App, from: model.SiteBundle) !void {
         app.report.len = 0;
         try app.report.set(try site_actions.auditJson(app.temp(), from));
-        app.extractTargetContext(from);
+        app.manifest.set(from.manifest_json) catch {};
         try app.updateSitePeerMap(from);
         const ci_url = if (std.mem.eql(u8, from.site_url, app.here)) "" else from.site_url;
         app.audited_url.set(ci_url);
@@ -650,14 +671,8 @@ pub const App = struct {
         try app.request(.copy_ci, .{ .op = .clipboard_write, .body = out.written() });
     }
 
-    fn targetContext(app: *const App) prover.TargetContext {
-        return .{
-            .site_origin = if (app.target_site_origin.len > 0) app.target_site_origin.trimmed() else "https://site.example",
-            .partner_origin = if (app.target_partner_origin.len > 0) app.target_partner_origin.trimmed() else "https://partner.example",
-            .router_origin = if (app.target_router_origin.len > 0) app.target_router_origin.trimmed() else "https://router.example",
-            .front_agent = if (app.target_front_agent.len > 0) app.target_front_agent.trimmed() else "front_auditor",
-            .specialist_agent = if (app.target_specialist_agent.len > 0) app.target_specialist_agent.trimmed() else "remediation_prover",
-        };
+    fn targetContext(_: *const App) prover.TargetContext {
+        return fictional_sim_ctx;
     }
 
     fn showProverContext(app: *App) !void {
@@ -764,7 +779,7 @@ pub const App = struct {
         app.files.reset();
         app.audit = .{};
 
-        try app.runFault(app.fault, app.seedValue(), false);
+        try app.setDisabled("guard-button", true);
         try app.request(.snapshot, .{ .op = .http_fetch, .flags = web.effect_no_referrer, .value = max_file_bytes, .target = "./directory-snapshot.json" });
     }
 
@@ -936,7 +951,6 @@ pub const App = struct {
     fn finishAudit(app: *App) !void {
         app.scratch.reset();
         try app.showAudit(app.bundle(app.audit.site_url, app.audit.is_cross_origin));
-        try app.runFault(app.fault, app.seedValue(), false);
         try app.stopAudit(app.audit.note, app.audit.note.len > 0);
     }
 
@@ -1169,6 +1183,8 @@ pub const App = struct {
         app.fault = fault;
         app.seed.set(example[colon + 1 ..]);
         app.back_code.set("");
+        app.active_tab = .prover;
+        try app.showTabs(.prover);
         try app.setValue("fault", fault.label());
         try app.setValue("seed", example[colon + 1 ..]);
         try app.showProverContext();
@@ -1309,17 +1325,24 @@ pub const App = struct {
         if (text.len == 0) return;
         try app.chat("You", text);
 
+        const instructions = app.instructions.get();
+        const Message = struct { role: []const u8, content: []const u8 };
+        const initial: []const Message = &.{
+            .{ .role = "system", .content = if (instructions.len > 0) instructions else "You are Agentic Web Bench's front auditor." },
+            .{ .role = "user", .content = text },
+        };
+        app.tool_round = 0;
+        const msgs_json = try std.json.Stringify.valueAlloc(app.temp(), initial, .{});
+        app.chat_messages.set(msgs_json) catch return app.chat("AWB", "The conversation exceeded the chat buffer.");
+        try app.postChat();
+    }
+
+    fn postChat(app: *App) !void {
         const provider = providers[app.router];
         const endpoint = try app.fmt("{s}/chat/completions", .{provider.base_url});
         const key = app.vault.keyForAttachment(endpoint) orelse
             return app.chat("AWB", "No API key set. Paste a key in the API key field and select Use key.");
         const chosen = app.model_name.trimmed();
-        const instructions = app.instructions.get();
-        const Message = struct { role: []const u8, content: []const u8 };
-        const messages: []const Message = &.{
-            .{ .role = "system", .content = if (instructions.len > 0) instructions else "You are Agentic Web Bench's front auditor." },
-            .{ .role = "user", .content = text },
-        };
         try app.request(.{ .chat = app.router }, .{
             .op = .http_fetch,
             .method = .post,
@@ -1327,8 +1350,8 @@ pub const App = struct {
             .value = max_reply_bytes,
             .target = endpoint,
             .meta = try app.fmt("Content-Type: application/json\nAuthorization: Bearer {s}", .{key}),
-            .body = try app.fmt("{{\"model\":{f},\"messages\":{f},\"tools\":[{s}]}}", .{
-                std.json.fmt(if (chosen.len > 0) chosen else provider.model, .{}), std.json.fmt(messages, .{}), save_tool,
+            .body = try app.fmt("{{\"model\":{f},\"messages\":{s},\"tools\":[{s}]}}", .{
+                std.json.fmt(if (chosen.len > 0) chosen else provider.model, .{}), app.chat_messages.get(), chat_tools,
             }),
         });
     }
@@ -1349,33 +1372,110 @@ pub const App = struct {
         const calls = items(get(message, "tool_calls"));
         const content = str(message, "content");
         if (calls.len == 0) return app.chat("front_auditor", if (content.len > 0) content else "(empty response)");
-        for (calls) |call| try app.callTool(get(call, "function"));
+
+        var tool_replies: std.ArrayList(u8) = .empty;
+        var need_followup = false;
+        for (calls) |call| {
+            const call_id = str(call, "id");
+            const out_json = try app.callTool(get(call, "function"));
+            if (out_json) |res| {
+                const scrubbed = try app.vault.scrubSecrets(app.temp(), clip(res, 8192));
+                const sep = if (tool_replies.items.len > 0) "," else "";
+                const entry = try app.fmt("{s}{{\"role\":\"tool\",\"tool_call_id\":{f},\"content\":{f}}}", .{
+                    sep,
+                    std.json.fmt(if (call_id.len > 0) call_id else "call_0", .{}),
+                    std.json.fmt(scrubbed, .{}),
+                });
+                try tool_replies.appendSlice(app.temp(), entry);
+                need_followup = true;
+            }
+        }
+        if (!need_followup) return;
+        if (app.tool_round >= max_tool_rounds) {
+            return app.chat("AWB", "Reached the maximum number of tool rounds for this message.");
+        }
+        app.tool_round += 1;
+        const prev = app.chat_messages.get();
+        if (prev.len < 2 or prev[prev.len - 1] != ']') return;
+        const assistant_json = try std.json.Stringify.valueAlloc(app.temp(), message, .{});
+        const next_msgs = try app.fmt("{s},{s},{s}]", .{ prev[0 .. prev.len - 1], assistant_json, tool_replies.items });
+        app.chat_messages.set(next_msgs) catch return app.chat("AWB", "Tool results exceeded the chat buffer.");
+        try app.postChat();
     }
 
-    /// The model chose this call, so its name and arguments are untrusted.
-    fn callTool(app: *App, function: Value) !void {
-        const name = str(function, "name");
-        if (!std.mem.eql(u8, name, "website_save_audit_report")) {
-            return app.chat("AWB", try app.fmt("The model asked for \"{s}\", which this chat does not offer. Nothing was run.", .{clip(name, 60)}));
-        }
-        const args: Value = std.json.parseFromSliceLeaky(Value, app.temp(), str(function, "arguments"), .{}) catch |err| switch (err) {
+    /// Runs a model-requested tool. Returns JSON result to feed back to the model, or null when
+    /// the tool paused for visitor approval / handled its own chat message.
+    fn callTool(app: *App, function: Value) !?[]const u8 {
+        const raw_name = str(function, "name");
+        const bare_name = cut(raw_name, "website_") orelse raw_name;
+        const action = std.meta.stringToEnum(site_actions.Name, bare_name) orelse {
+            try app.chat("AWB", try app.fmt("The model asked for \"{s}\", which this chat does not offer. Nothing was run.", .{clip(raw_name, 60)}));
+            return null;
+        };
+        const args_str = str(function, "arguments");
+        const args: Value = std.json.parseFromSliceLeaky(Value, app.temp(), if (args_str.len > 0) args_str else "{}", .{}) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => .null,
         };
-        const problem: ?[]const u8 = if (app.report.len == 0)
-            "No audit to save yet"
-        else if (args != .object)
-            "Arguments must be an object"
-        else if (args.object.get("format") == null)
-            "Missing argument: format"
-        else if (args.object.count() > 1)
-            "Unknown argument"
-        else
-            null;
-        if (problem) |text| return app.chat("AWB", text);
-        const format = std.meta.stringToEnum(Format, str(args, "format")) orelse
-            return app.chat("AWB", "format must be one of: json, markdown");
-        try app.ask(.{ .save = format });
+        switch (action) {
+            .save_audit_report => {
+                const problem: ?[]const u8 = if (app.report.len == 0)
+                    "No audit to save yet"
+                else if (args != .object)
+                    "Arguments must be an object"
+                else if (args.object.get("format") == null)
+                    "Missing argument: format"
+                else if (args.object.count() > 1)
+                    "Unknown argument"
+                else
+                    null;
+                if (problem) |text| {
+                    try app.chat("AWB", text);
+                    return null;
+                }
+                const format = std.meta.stringToEnum(Format, str(args, "format")) orelse {
+                    try app.chat("AWB", "format must be one of: json, markdown");
+                    return null;
+                };
+                try app.ask(.{ .save = format });
+                return null;
+            },
+            .audit_site_manifest => {
+                const site_url = str(args, "site_url");
+                if (site_url.len > 0) {
+                    app.site_url.set(site_url);
+                    try app.setValue("site-url", site_url);
+                    app.active_tab = .audit;
+                    try app.showTabs(.audit);
+                    try app.auditSite();
+                    try app.chat("AWB", try app.fmt("Checking {s} (approval required for external sites).", .{clip(site_url, 120)}));
+                    return null;
+                }
+                const req = try app.fmt("{{\"name\":\"audit_site_manifest\",\"arguments\":{{}}}}", .{});
+                return try site_actions.invoke(app.temp(), req, app.current());
+            },
+            .run_deterministic_fuzz, .shrink_counterexample, .apply_policy_patch_diff => {
+                if (site_actions.faultNamed(str(args, "fault_kind"))) |fault| {
+                    const seed: u64 = switch (get(args, "seed")) {
+                        .integer => |n| if (n >= 0 and n <= std.math.maxInt(u32)) @intCast(n) else 1,
+                        else => 1,
+                    };
+                    app.fault = fault;
+                    app.seed.set(try app.fmt("{d}", .{seed}));
+                    try app.setValue("fault", fault.label());
+                    try app.setValue("seed", app.seed.trimmed());
+                    app.active_tab = .prover;
+                    try app.showTabs(.prover);
+                    try app.runFault(fault, seed, action == .apply_policy_patch_diff);
+                }
+                const req = try app.fmt("{{\"name\":\"{s}\",\"arguments\":{s}}}", .{ @tagName(action), if (args_str.len > 0) args_str else "{}" });
+                return try site_actions.invoke(app.temp(), req, app.current());
+            },
+            .preflight_check => {
+                const req = try app.fmt("{{\"name\":\"preflight_check\",\"arguments\":{s}}}", .{if (args_str.len > 0) args_str else "{}"});
+                return try site_actions.invoke(app.temp(), req, app.current());
+            },
+        }
     }
 };
 
@@ -1649,15 +1749,15 @@ fn expectHas(haystack: []const u8, needle: []const u8) !void {
     }
 }
 
-test "boot audits this site, runs the first fault and draws the directory" {
+test "boot audits this site and draws the directory without auto-running a fault simulation" {
     const h = try Harness.create();
     defer h.destroy();
     try h.boot();
-    try expectHas(try h.lastPatch("awb-header-links"), "CI setup");
+    try expectHas(try h.lastPatch("awb-header-links"), "CI &amp; CLI");
     try expectHas(try h.lastPatch("awb-tabs"), "id=\"tab-audit\" data-burin-action=\"tab:audit\" aria-current=\"true\"");
     try testing.expectEqualStrings("<datalist id=\"awb-models\"></datalist>", try h.lastPatch("awb-model-list"));
     try expectHas(try h.lastPatch("awb-audit"), "This site. Reads published files only");
-    try expectHas(try h.lastPatch("awb-prover"), "64 of 64 schedules");
+    try testing.expectEqual(0, h.app.fuzz.len);
     try expectHas(try h.lastPatch("awb-presets"), "<option value=\"https://a.example/\">A (3 pass, 0 fail)");
     try expectHas(try h.lastPatch("awb-peer-map"), "This site");
     try testing.expectEqualStrings("audit-button", (try h.last(.set_disabled)).target);
@@ -1859,20 +1959,46 @@ test "a tool call only asks, and several wait for each other" {
     try testing.expectEqual(1, h.countOf(.file_download));
 }
 
-test "examples, tabs, prove link, guards and copying" {
+test "chat sends all 6 tools and executes read-only tool loop" {
     const h = try Harness.create();
     defer h.destroy();
     try h.boot();
-    try h.click(true, "prove:agent_cycle:B6-CYCLE", .{});
+    try h.edit("api-key", "awb-test-key-0123456789");
+    try h.click(true, "key-save", .{});
+    try h.edit("message", "what did the audit find?");
+    try h.click(true, "send", .{});
+    const first = try h.last(.http_fetch);
+    for ([_][]const u8{
+        "website_audit_site_manifest",
+        "website_run_deterministic_fuzz",
+        "website_shrink_counterexample",
+        "website_apply_policy_patch_diff",
+        "website_preflight_check",
+        "website_save_audit_report",
+    }) |tool| try expectHas(first.body, tool);
+    try h.done(first.request_id, .ok, 200, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"website_audit_site_manifest\",\"arguments\":\"{}\"}}]}}]}");
+    const followup = try h.last(.http_fetch);
+    try expectHas(followup.body, "\"role\":\"tool\"");
+    try expectHas(followup.body, "\"tool_call_id\":\"c1\"");
+    try expectHas(followup.body, "pass_count");
+    try h.done(followup.request_id, .ok, 200, "{\"choices\":[{\"message\":{\"content\":\"The audit passed.\"}}]}");
+    try expectHas(try h.lastPatch("awb-chat-1"), "The audit passed.");
+}
+
+test "examples, tabs, guards and copying" {
+    const h = try Harness.create();
+    defer h.destroy();
+    try h.boot();
+    try h.click(true, "example:agent_cycle:42", .{});
     try expectHas(try h.lastPatch("awb-tabs"), "id=\"tab-prover\" data-burin-action=\"tab:prover\" aria-current=\"true\"");
-    try expectHas(try h.lastPatch("awb-prover-context"), "Back to B6-CYCLE");
-    try expectHas(try h.lastPatch("awb-prover"), "16 steps reduced to 3");
+    try expectHas(try h.lastPatch("awb-prover-context"), "alpha_desk");
+    try expectHas(try h.lastPatch("awb-prover"), "Reference runtime: 16 steps reduced to 3");
     try testing.expectEqualStrings("", try h.lastPatch("awb-guard-status"));
     try h.click(true, "guard", .{});
     try expectHas(try h.lastPatch("awb-guard-status"), "no longer breaks");
     try h.click(true, "copy", .{});
     const copied = try h.last(.clipboard_write);
-    try expectHas(copied.body, "delegate:front");
+    try expectHas(copied.body, "delegate:alpha_desk");
     try h.done(copied.request_id, .failed, 0, "");
     try expectHas(try h.lastPatch("awb-copy"), "Copy failed");
     try h.click(true, "copy-ci", .{});

@@ -230,18 +230,22 @@ fn auditSection(w: *Writer, section: Section, findings: []const Value) Error!voi
         const s: Severity = .of(f);
         const name = string(field(f, "code"));
         const fault = string(field(f, "fault"));
+        const evidence = string(field(f, "evidence"));
         try w.print("<div class=\"awb-finding\"><span class=\"awb-mono awb-{s}\">{s}</span><span class=\"awb-mono awb-muted\">", .{ s.lower(), @tagName(s) });
         try text(w, if (name.len > 0) name else "check");
         try w.writeAll("</span><div><p>");
         try text(w, string(field(f, "summary")));
         if (s != .PASS and fault.len > 0 and name.len > 0) {
-            try w.writeAll(" <button type=\"button\" class=\"awb-sim-link\" data-burin-action=\"prove:");
+            try w.writeAll(" <button type=\"button\" class=\"awb-sim-link\" data-burin-action=\"example:");
             try text(w, fault);
-            try w.writeByte(':');
-            try text(w, name);
-            try w.writeAll("\">Simulate</button>");
+            try w.writeAll(":42\">Explore scenario</button>");
         }
         try w.writeAll("</p>");
+        if (evidence.len > 0) {
+            try w.writeAll("<code class=\"awb-ev\">");
+            try text(w, evidence);
+            try w.writeAll("</code>");
+        }
         if (s.open()) {
             try w.writeAll("<small>");
             try text(w, string(field(f, "remediation")));
@@ -266,11 +270,11 @@ fn proverSummary(w: *Writer, result: Value) Error!void {
         return w.writeAll(".</div>");
     }
     const steps = count(field(witness, "original_step_count"));
-    try w.print("<div class=\"awb-stack\"><div class=\"awb-line\"><span class=\"awb-headline\">{d} step{s} reduced to {d}</span>" ++
-        "<span class=\"awb-muted\">{d} replays. {d} of {d} schedules broke the rule.</span></div><span class=\"awb-muted\">Broken rule (", .{
+    try w.print("<div class=\"awb-stack\"><div class=\"awb-line\"><span class=\"awb-headline\">Reference runtime: {d} step{s} reduced to {d}</span>" ++
+        "<span class=\"awb-muted\">{d}/{d} unguarded schedules failed; {d} shrink replays.</span></div><span class=\"awb-muted\">Rule (", .{
         steps,                                      if (steps == 1) "" else "s",
-        count(field(witness, "shrunk_step_count")), count(field(result, "shrink_runs")),
-        count(field(result, "failures")),           schedules,
+        count(field(witness, "shrunk_step_count")), count(field(result, "failures")),
+        schedules,                                  count(field(result, "shrink_runs")),
     });
     try text(w, string(field(witness, "spec_ref")));
     try w.writeAll("): ");
@@ -282,7 +286,7 @@ fn guardButton(w: *Writer, input: Value) Error!void {
     const ready = field(field(input, "result"), "witness") == .object;
     try w.print("<button type=\"button\" id=\"guard-button\" class=\"awb-btn-secondary\" data-role-id=\"guard-button\" data-burin-action=\"guard\"{s}>{s}</button>", .{
         if (ready) "" else " disabled",
-        if (ready and flag(field(input, "guarded"))) "Remove guards" else "Replay with guards",
+        if (ready and flag(field(input, "guarded"))) "Hide guard comparison" else "Show guard comparison",
     });
 }
 
@@ -308,7 +312,7 @@ fn trace(w: *Writer, input: Value) Error!void {
 
     try w.writeAll("<div class=\"awb-stack\">");
     if (diff == .object) {
-        try w.writeAll("<table class=\"awb-table\"><thead><tr><th>Step</th><th>Without guards</th><th>With guards</th></tr></thead><tbody>");
+        try w.writeAll("<table class=\"awb-table\"><thead><tr><th>Step</th><th>Unguarded reference</th><th>With Stage 2 guards</th></tr></thead><tbody>");
         for (items(field(diff, "rows"))) |row| {
             const changed = flag(field(row, "changed"));
             try w.print("<tr><td class=\"awb-mono\">{d} ", .{count(field(row, "step_index")) +| 1});
@@ -455,13 +459,13 @@ pub fn modelList(w: *Writer, models: []const []const u8) Writer.Error!void {
     try w.writeAll("</datalist>");
 }
 
-/// The middle-column tab strip directly below the Target site card.
+/// The top-level 3-tab strip separating Observed files, Peer map, and fictional Simulator.
 pub fn tabs(w: *Writer, active: Tab) Writer.Error!void {
-    try w.writeAll("<nav class=\"awb-tabs\" aria-label=\"Audit views\">");
+    try w.writeAll("<nav class=\"awb-tabs\" aria-label=\"Views\">");
     inline for (.{
-        .{ Tab.audit, "tab-audit", "tab:audit", "Audit findings" },
-        .{ Tab.prover, "tab-prover", "tab:prover", "Fault prover" },
+        .{ Tab.audit, "tab-audit", "tab:audit", "Inspect site" },
         .{ Tab.map, "tab-map", "tab:map", "Peer map" },
+        .{ Tab.prover, "tab-prover", "tab:prover", "Simulator" },
     }) |t| {
         const current = active == t[0];
         try w.print("<button type=\"button\" id=\"{s}\" data-burin-action=\"{s}\"{s}>{s}</button>", .{
@@ -481,37 +485,27 @@ pub fn ciYaml(w: *Writer, site_url: []const u8) Writer.Error!void {
     try w.writeByte('"');
 }
 
-/// Header right-hand links: CI setup popover (with Copy button) and GitHub link.
+/// Header right-hand links: CI & CLI popover (Action + local CLI + MCP) and GitHub link.
 pub fn headerLinks(w: *Writer, site_url: []const u8, copy_label: []const u8, open: bool) Writer.Error!void {
-    try w.print("<div class=\"awb-header-nav\"><details class=\"awb-ci-pop\"{s}><summary>CI setup</summary><div class=\"awb-ci-card\">" ++
-        "<div class=\"awb-ci-head\"><span class=\"awb-muted\">GitHub Action workflow step</span>" ++
+    try w.print("<div class=\"awb-header-nav\"><details class=\"awb-ci-pop\"{s}><summary>CI &amp; CLI</summary><div class=\"awb-ci-card\">" ++
+        "<div class=\"awb-ci-head\"><span class=\"awb-muted\">GitHub Action</span>" ++
         "<button type=\"button\" id=\"copy-ci-button\" class=\"awb-btn-secondary\" data-burin-action=\"copy-ci\">", .{if (open) " open" else ""});
     try text(w, copy_label);
     try w.writeAll("</button></div><pre data-burin-code tabindex=\"0\"><code>");
     try ciYaml(w, site_url);
-    try w.writeAll("</code></pre></div></details>" ++
+    try w.writeAll("</code></pre><span class=\"awb-muted\">Local CLI &amp; MCP server</span>" ++
+        "<pre data-burin-code tabindex=\"0\"><code>zig build audit-live &amp;&amp; ./zig-out/bin/awb-audit\n" ++
+        "zig build mcp &amp;&amp; ./zig-out/bin/awb-mcp</code></pre></div></details>" ++
         "<a href=\"https://github.com/BnCStudios/agentic-web-bench\" target=\"_blank\" rel=\"noopener noreferrer\">GitHub</a></div>");
 }
 
-/// Context line inside the Fault prover tab naming the audited site, agent, and partner.
+/// Honest scope note inside the standalone Simulator tab (always fictional actors).
 pub fn proverContext(w: *Writer, site_url: []const u8, front_agent: []const u8, partner_origin: []const u8, back_code: []const u8) Writer.Error!void {
-    try w.writeAll("<div class=\"awb-stack\">");
-    if (back_code.len > 0) {
-        try w.writeAll("<button type=\"button\" class=\"awb-back\" data-burin-action=\"tab:audit\">&larr; Back to ");
-        try text(w, back_code);
-        try w.writeAll("</button>");
-    }
-    try w.writeAll("<span class=\"awb-muted\">Local simulation using ");
-    try text(w, if (front_agent.len > 0) front_agent else "front_auditor");
-    if (site_url.len > 0) {
-        try w.writeAll(" from ");
-        try text(w, site_url);
-    }
-    if (partner_origin.len > 0) {
-        try w.writeAll(" and peer ");
-        try text(w, partner_origin);
-    }
-    try w.writeAll(". Does not contact the live site.</span></div>");
+    _ = site_url;
+    _ = front_agent;
+    _ = partner_origin;
+    _ = back_code;
+    try w.writeAll("<span class=\"awb-muted\">Explore how an agent runtime handles faults using fictional agents (alpha_desk, transit_peer). No website is contacted or tested.</span>");
 }
 
 /// The peer map view with a toggle between the audited site and the directory snapshot.
@@ -602,8 +596,8 @@ test "prover fragments show the witness, the diff and the guard result" {
         \\{"step_index":1,"action":"<i>","before_outcome":"failed_invariant","before_detail":"loop","after_outcome":"error_visible","after_detail":"halted","changed":true}]
     ;
     try expectParts("{\"view\":\"prover_summary\"," ++ result ++ "}", &.{
-        "16 steps reduced to 3",            "13 replays. 8 of 8 schedules broke the rule.",
-        "Broken rule (Section 6): acyclic",
+        "Reference runtime: 16 steps reduced to 3", "8/8 unguarded schedules failed; 13 shrink replays.",
+        "Rule (Section 6): acyclic",
     }, &.{});
     const held = "," ++ result ++ ",\"diff\":{\"after_broken\":\"\"," ++ rows ++ "}";
     try expectParts("{\"view\":\"trace\",\"guarded\":true" ++ held ++ "}", &.{
@@ -616,8 +610,8 @@ test "prover fragments show the witness, the diff and the guard result" {
     try expectParts("{\"view\":\"trace\",\"guarded\":false" ++ held ++ "}", &.{"Not replayed yet"}, &.{"halted"});
     try expectParts("{\"view\":\"guard_status\",\"guarded\":true" ++ held ++ "}", &.{"no longer breaks"}, &.{});
     try expectRender("", "{\"view\":\"guard_status\",\"guarded\":false" ++ held ++ "}");
-    try expectParts("{\"view\":\"guard_button\",\"guarded\":true" ++ held ++ "}", &.{">Remove guards<"}, &.{"disabled"});
-    try expectParts("{\"view\":\"guard_button\",\"guarded\":true,\"result\":{\"witness\":null}}", &.{" disabled>Replay with guards<"}, &.{});
+    try expectParts("{\"view\":\"guard_button\",\"guarded\":true" ++ held ++ "}", &.{">Hide guard comparison<"}, &.{"disabled"});
+    try expectParts("{\"view\":\"guard_button\",\"guarded\":true,\"result\":{\"witness\":null}}", &.{" disabled>Show guard comparison<"}, &.{});
     const broken = "{\"view\":\"guard_status\",\"guarded\":true," ++ result ++ ",\"diff\":";
     try expectParts(broken ++ "{\"after_broken\":\"agent_cycle\"," ++ rows ++ "}}", &.{"did not stop"}, &.{});
     // The diff engine answers a failed replay with no rows. That must not read as a pass.
@@ -689,8 +683,8 @@ test "headerLinks, tabs, proverContext and peerMapPanel render escaped markup" {
 
     out.clearRetainingCapacity();
     try proverContext(&out.writer, "https://shop.example/", "shop_front", "https://peer.example", "B6-CYCLE");
-    try testing.expect(std.mem.find(u8, out.written(), "Back to B6-CYCLE") != null);
-    try testing.expect(std.mem.find(u8, out.written(), "shop_front") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "alpha_desk") != null);
+    try testing.expect(std.mem.find(u8, out.written(), "shop.example") == null);
 
     out.clearRetainingCapacity();
     try peerMapPanel(&out.writer, .site, "<svg/>", "1 peer declared.");

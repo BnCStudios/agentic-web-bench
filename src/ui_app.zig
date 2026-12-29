@@ -144,7 +144,7 @@ const prover_form = ui.Node{ .form = .{ .action = "/fuzz", .method = .get, .chil
 } } };
 
 const guard_form = ui.Node{ .form = .{ .action = "/guard", .method = .get, .children = &.{
-    ui.styled(secondary_style, .{ .submit = .{ .id = 23, .label = "Replay with guards", .name = "guard_act", .value = "apply", .validate = false, .variant = .secondary, .data_attrs = control("guard-button", "guard") } }),
+    ui.styled(secondary_style, .{ .submit = .{ .id = 23, .label = "Show guard comparison", .name = "guard_act", .value = "apply", .validate = false, .variant = .secondary, .data_attrs = control("guard-button", "guard") } }),
 } } };
 
 const chat_form = ui.Node{ .form = .{ .action = "/chat", .method = .post, .children = &.{
@@ -208,38 +208,38 @@ pub const app: ui.App = .{
             } }),
             .{ .column = &.{
                 .{ .heading = "Audit an agentic website" },
-                .{ .text = "Check a site’s published agent files for missing or unsafe settings." },
-            } },
-            .{ .card = &.{
-                .{ .title = "Target site" },
-                audit_form,
-                .{ .fragment = .{ .id = "awb-presets", .children = &.{.{ .caption = "Loading the site directory" }} } },
+                .{ .text = "Inspect published agent files, explore peer declarations, or test runtime safeguards locally." },
             } },
             .{ .fragment = .{ .id = "awb-tabs", .children = &.{} } },
             .{ .fragment = .{ .id = "view-audit", .children = &.{
                 .{ .card = &.{
+                    .{ .title = "Target site" },
+                    audit_form,
+                    .{ .fragment = .{ .id = "awb-presets", .children = &.{.{ .caption = "Loading the site directory" }} } },
+                } },
+                .{ .card = &.{
                     ui.arrange(.{ .tracks = &.{ .{ .weight = 1 }, .{} } }, .{ .row = &.{ .{ .title = "Audit findings" }, save_form } }),
                     .{ .fragment = .{ .id = "awb-audit", .children = &.{.{ .status = "Reading this site's published files" }} } },
-                } },
-            } } },
-            .{ .fragment = .{ .id = "view-prover", .children = &.{
-                .{ .card = &.{
-                    .{ .title = "Counterexample prover" },
-                    .{ .fragment = .{ .id = "awb-prover-context", .children = &.{.{ .caption = "Runs a fault in a local model grounded in the audited site's agents and peers." }} } },
-                    examples_form,
-                    prover_form,
-                    .{ .fragment = .{ .id = "awb-prover", .children = &.{.{ .status = "Loading awb.wasm" }} } },
-                    ui.arrange(.{ .tracks = &.{ .{}, .{ .weight = 1 } } }, .{ .row = &.{
-                        .{ .fragment = .{ .id = "awb-guard-action", .children = &.{guard_form} } },
-                        .{ .fragment = .{ .id = "awb-guard-status", .children = &.{} } },
-                    } }),
-                    .{ .fragment = .{ .id = "awb-trace", .children = &.{} } },
                 } },
             } } },
             .{ .fragment = .{ .id = "view-map", .children = &.{
                 .{ .card = &.{
                     .{ .title = "Peer map" },
                     .{ .fragment = .{ .id = "awb-peer-map", .children = &.{.{ .caption = "Loading peer map" }} } },
+                } },
+            } } },
+            .{ .fragment = .{ .id = "view-prover", .children = &.{
+                .{ .card = &.{
+                    .{ .title = "Reference runtime simulator" },
+                    .{ .fragment = .{ .id = "awb-prover-context", .children = &.{.{ .caption = "Explore how an agent runtime handles faults using fictional agents (alpha_desk, transit_peer). No website is contacted or tested." }} } },
+                    examples_form,
+                    prover_form,
+                    .{ .fragment = .{ .id = "awb-prover", .children = &.{.{ .status = "Pick a scenario above or click Run fault to test the reference runtime." }} } },
+                    ui.arrange(.{ .tracks = &.{ .{}, .{ .weight = 1 } } }, .{ .row = &.{
+                        .{ .fragment = .{ .id = "awb-guard-action", .children = &.{guard_form} } },
+                        .{ .fragment = .{ .id = "awb-guard-status", .children = &.{} } },
+                    } }),
+                    .{ .fragment = .{ .id = "awb-trace", .children = &.{} } },
                 } },
             } } },
         },
@@ -249,6 +249,6 @@ pub const app: ui.App = .{
         key_form,
         .{ .fragment = .{ .id = "awb-chat-log", .children = &.{}, .data_attrs = &live } },
         chat_form,
-        .{ .caption = "Messages exclude previous replies and audit findings." },
+        .{ .caption = "Chat can inspect the current audit, run simulations, and ask to save reports or audit new URLs." },
     },
 };

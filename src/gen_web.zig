@@ -144,7 +144,7 @@ const page_rules =
     \\.burin .awb-ci-pop > summary { list-style: none; cursor: pointer; font-size: 13px; color: var(--awb-muted); min-height: 0; padding: 0; }
     \\.burin .awb-ci-pop > summary::-webkit-details-marker { display: none; }
     \\.burin .awb-ci-pop > summary:hover { color: var(--awb-accent); }
-    \\.burin .awb-ci-card { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: min(420px, calc(100vw - 48px)); padding: 14px; background: var(--awb-surface); border: 1px solid var(--awb-border); border-radius: 6px; box-shadow: 0 8px 24px rgba(23, 27, 30, 0.12); display: flex; flex-direction: column; gap: 10px; }
+    \\.burin .awb-ci-card { position: absolute; right: 0; top: calc(100% + 8px); z-index: 20; width: min(460px, calc(100vw - 48px)); padding: 14px; background: var(--awb-surface); border: 1px solid var(--awb-border); border-radius: 6px; box-shadow: 0 8px 24px rgba(23, 27, 30, 0.12); display: flex; flex-direction: column; gap: 10px; }
     \\.burin .awb-ci-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     \\.burin .awb-ci-head button { height: 28px; padding: 0 10px; font-size: 12px; }
     \\.burin #awb-tabs { display: contents; }
@@ -156,6 +156,7 @@ const page_rules =
     \\.burin main:has(#tab-audit[aria-current="true"]) :is(#view-prover, #view-map),
     \\.burin main:has(#tab-prover[aria-current="true"]) :is(#view-audit, #view-map),
     \\.burin main:has(#tab-map[aria-current="true"]) :is(#view-audit, #view-prover) { display: none; }
+    \\.burin .awb-ev { display: inline-block; margin-top: 4px; font-family: var(--awb-mono); font-size: 11px; color: var(--awb-muted); background: var(--awb-input); padding: 1px 6px; border-radius: 3px; overflow-wrap: anywhere; }
     \\.burin .awb-sim-link { background: none; border: 0; padding: 0; height: auto; min-height: 0; color: var(--awb-accent); font-size: 12px; font-weight: 600; cursor: pointer; margin-left: 8px; }
     \\.burin .awb-sim-link:hover { background: none; border: 0; text-decoration: underline; }
     \\.burin .awb-back { background: none; border: 0; padding: 0; height: auto; min-height: 0; color: var(--awb-accent); font-size: 13px; font-weight: 500; cursor: pointer; align-self: flex-start; }
